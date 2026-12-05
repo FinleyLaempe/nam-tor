@@ -189,27 +189,24 @@ fn square_crop(d: &[f32], bbox: (u32, u32, u32, u32), scale: f32) -> (Vec<f32>, 
     (out, side as u32)
 }
 
-/// `src` (`side` by `side`) shrunk to 80 by 80, each output pixel the mean
-/// of the source pixels it covers.
-fn area_80(src: &[f32], side: u32) -> Vec<f32> {
-    let n = side as usize;
-    let mut out = Vec::with_capacity(80 * 80);
-    for oy in 0..80usize {
-        let y0 = oy * n / 80;
-        let y1 = ((oy + 1) * n / 80).max(y0 + 1).min(n);
-        for ox in 0..80usize {
-            let x0 = ox * n / 80;
-            let x1 = ((ox + 1) * n / 80).max(x0 + 1).min(n);
-            let mut sum = 0.0f32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    sum += src[y * n + x];
-                }
-            }
-            out.push(sum / ((y1 - y0) * (x1 - x0)) as f32);
-        }
-    }
-    out
+/// The region the daemon shows the learned model (`verify::learned_pad_region`,
+/// mirrored here because it is private): the face box grown 2.7 times in its
+/// own proportions while that fits the frame, less when the face is closer,
+/// moved inside the frame.
+fn daemon_region(face: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let (x, y, bw, bh) = face;
+    let (fw, fh) = (f64::from(IR_W), f64::from(IR_H));
+    let (bw, bh) = (f64::from(bw.max(1)), f64::from(bh.max(1)));
+    let scale = 2.7f64.min((fh - 1.0) / bh).min((fw - 1.0) / bw);
+    let width = (bw * scale).round().clamp(1.0, fw);
+    let height = (bh * scale).round().clamp(1.0, fh);
+    let left = (f64::from(x) + bw / 2.0 - width / 2.0)
+        .round()
+        .clamp(0.0, fw - width);
+    let top = (f64::from(y) + bh / 2.0 - height / 2.0)
+        .round()
+        .clamp(0.0, fh - height);
+    (left as u32, top as u32, width as u32, height as u32)
 }
 
 #[test]
@@ -234,7 +231,7 @@ fn analyse() {
 
     let shots = read_shots(&dir);
     println!(
-        "label  window pair  lit_mean dark_mean det   share  energy gradient specular radial    live    learned_full crop1.0 crop1.5 crop2.0 crop2.7 c2.7area"
+        "label  window pair  lit_mean dark_mean det   share  energy gradient specular radial    live    learned_full crop1.0 crop1.5 crop2.0 crop2.7  daemon"
     );
     let mut i = 0;
     while i + 1 < shots.len() {
@@ -286,10 +283,14 @@ fn analyse() {
                     .unwrap_or(f32::NAN)
             })
             .collect();
-        let (c, side) = square_crop(&d, bbox, 2.7);
+        let (rx, ry, rw, rh) = daemon_region(bbox);
+        let region: Vec<f32> = (ry..ry + rh)
+            .flat_map(|row| (rx..rx + rw).map(move |col| (row, col)))
+            .map(|(row, col)| d[(row * IR_W + col) as usize])
+            .collect();
         crops.push(
             learned
-                .infer(&area_80(&c, side), 80, 80)
+                .infer(&region, rw, rh)
                 .map(|r| r.live_probability)
                 .unwrap_or(f32::NAN),
         );

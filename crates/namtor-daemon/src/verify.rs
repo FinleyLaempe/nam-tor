@@ -702,9 +702,10 @@ impl VerifyEngine {
 
         if let Some(ref backend) = self.learned_pad {
             if !self.veto_policy.learned_disabled {
-                // The square around the face, not the whole frame (#77).
-                let (around, side) = square_around(&d, w, h, face_bbox, LEARNED_PAD_CROP_SCALE);
-                let learned = match backend.infer(&around, side, side) {
+                // The region around the face, not the whole frame (#78).
+                let region = learned_pad_region(w, h, face_bbox);
+                let around = crop(&d, w, region);
+                let learned = match backend.infer(&around, region.2, region.3) {
                     Ok(r) => r,
                     Err(_) => return VerifyOutcome::unavailable("learned pad failed"),
                 };
@@ -850,47 +851,52 @@ fn trace_attempt(target_uid: u32, detail: &VerifyDetail, went: &AttemptTrace, to
     );
 }
 
-/// How much around the face the learned liveness model is shown: a square
-/// this many times the longer side of the face box. 2.7 is the scale of the
-/// method the model derives from (Silent-Face's MiniFASNetV2 crop); it is a
-/// property of the model, not of a camera (#77).
-const LEARNED_PAD_CROP_SCALE: f32 = 2.7;
+/// How much around the face the learned liveness model is shown, at most:
+/// the face box grown this many times around its middle. 2.7 is the scale
+/// of the method the model derives from (Silent-Face's MiniFASNetV2 crop);
+/// it belongs to the model, not to a camera (#78).
+const LEARNED_PAD_CROP_SCALE: f64 = 2.7;
 
-/// The square of `d` (`w` by `h`) centred on the face box `face`, `scale`
-/// times the box's longer side, and that side. Whatever of it lies outside
-/// the frame is dark (0).
-fn square_around(
-    d: &[f32],
-    w: u32,
-    h: u32,
-    face: (u32, u32, u32, u32),
-    scale: f32,
-) -> (Vec<f32>, u32) {
-    let (x, y, fw, fh) = face;
-    // A face box lies inside the frame, so this is at most `scale` times the
-    // frame's longer side.
-    let side = (f64::from(fw.max(fh)) * f64::from(scale)).round().max(1.0) as u32;
-    let half = i64::from(side / 2);
-    let left = i64::from(x) + i64::from(fw / 2) - half;
-    let top = i64::from(y) + i64::from(fh / 2) - half;
-    let (w, h) = (i64::from(w), i64::from(h));
-    let mut out = vec![0.0f32; (side as usize) * (side as usize)];
-    for row in 0..i64::from(side) {
-        let fy = top + row;
-        if !(0..h).contains(&fy) {
-            continue;
-        }
-        for col in 0..i64::from(side) {
-            let fx = left + col;
-            if !(0..w).contains(&fx) {
-                continue;
-            }
-            if let Some(&v) = d.get((fy * w + fx) as usize) {
-                out[(row * i64::from(side) + col) as usize] = v;
-            }
+/// The region of a `w` by `h` frame the learned liveness model is shown for
+/// the face box `face`, as `(x, y, width, height)`.
+///
+/// It follows how close the face is, as Silent-Face's crop does: the box
+/// grown [`LEARNED_PAD_CROP_SCALE`] times in its own proportions while that
+/// fits the frame, and grown only as far as the frame allows when the face
+/// is closer than that. The region is then moved inside the frame, so that
+/// the model never sees padding: a face at arm's length on the reference
+/// camera would otherwise get a square 424 pixels high from a frame 360
+/// high, its top and bottom dark.
+fn learned_pad_region(w: u32, h: u32, face: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
+    let (x, y, bw, bh) = face;
+    let (fw, fh) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let (bw, bh) = (f64::from(bw.max(1)), f64::from(bh.max(1)));
+    let scale = LEARNED_PAD_CROP_SCALE
+        .min((fh - 1.0) / bh)
+        .min((fw - 1.0) / bw);
+    let width = (bw * scale).round().clamp(1.0, fw);
+    let height = (bh * scale).round().clamp(1.0, fh);
+    let middle_x = f64::from(x) + bw / 2.0;
+    let middle_y = f64::from(y) + bh / 2.0;
+    let left = (middle_x - width / 2.0).round().clamp(0.0, fw - width);
+    let top = (middle_y - height / 2.0).round().clamp(0.0, fh - height);
+    // All four lie in 0..=w or 0..=h, whole numbers by now.
+    (left as u32, top as u32, width as u32, height as u32)
+}
+
+/// The `region` of `d`, a frame `w` wide, row by row. The region lies inside
+/// the frame ([`learned_pad_region`]); a pixel past the end of `d` reads as
+/// dark rather than failing.
+fn crop(d: &[f32], w: u32, region: (u32, u32, u32, u32)) -> Vec<f32> {
+    let (x, y, cw, ch) = region;
+    let mut out = Vec::with_capacity((cw as usize) * (ch as usize));
+    for row in y..y + ch {
+        for col in x..x + cw {
+            let at = (row as usize) * (w as usize) + col as usize;
+            out.push(d.get(at).copied().unwrap_or(0.0));
         }
     }
-    (out, side)
+    out
 }
 
 fn illuminated_first<'a>(first: &'a Frame, second: &'a Frame) -> (&'a Frame, &'a Frame) {
@@ -2074,15 +2080,16 @@ mod trace_tests {
         }
     }
 
-    /// Issue #77, owner's decision of 2026-12-05. The learned liveness model
-    /// was handed the whole frame, shrunk to its 80 by 80 input, in which a
-    /// face at arm's length is a small patch away from the middle; on the
-    /// reference camera it called the genuine owner a spoof in 134 of 152
-    /// pairs. The method it derives from judges a square around the face. It
-    /// is now shown a square 2.7 times the longer side of the face box,
-    /// centred on the box, with what lies outside the frame dark.
+    /// Issues #77, #78, owner's decisions of 2026-12-05. The learned
+    /// liveness model was handed the whole frame, shrunk to its 80 by 80
+    /// input, in which a face at arm's length is a small patch away from the
+    /// middle; on the reference camera it called the genuine owner a spoof in
+    /// 134 of 152 pairs. It is now shown the region around the face, and
+    /// that region follows how close the face is: here the face is close, so
+    /// the region is as large as the frame allows, lies wholly inside it, and
+    /// has the face in its middle.
     #[test]
-    fn the_learned_model_is_shown_a_square_around_the_face_not_the_whole_frame() {
+    fn the_learned_model_is_shown_the_region_around_the_face_not_the_whole_frame() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (engine, _dir) = engine(Some(a_face()), probe());
         let mut engine = engine.with_learned_pad(Box::new(Shown(std::sync::Arc::clone(&seen))));
@@ -2098,17 +2105,54 @@ mod trace_tests {
         let seen = seen.lock().expect("record");
         assert_eq!(seen.len(), 1, "one pair, one look");
         let (image, w, h) = &seen[0];
-        // The face box is 80 by 80 at (40, 20): 2.7 times 80 is 216, and the
-        // square is centred on the box's middle, (80, 60).
-        assert_eq!((*w, *h), (216, 216));
-        assert_eq!(image.len(), 216 * 216);
-        let middle = image[108 * 216 + 108];
+        // The face box is 80 by 80 at (40, 20) in a 160 by 120 frame. Grown
+        // 2.7 times it would be 216 high; the frame allows 119.
+        assert_eq!((*w, *h), (119, 119));
+        assert_eq!(image.len(), 119 * 119);
+        let middle = image[59 * 119 + 59];
         let nose = f32::from(lit()[60 * W as usize + 80]);
         assert!((middle - nose).abs() < 1e-3, "middle {middle}, nose {nose}");
-        // Its corner lies at (-28, -48), outside the frame: dark.
-        assert_eq!(image[0], 0.0);
-        // Its right edge is at x = 188, past the frame's 160: dark there too.
-        assert_eq!(image[108 * 216 + 215], 0.0);
+        // Every pixel is from the frame: the lit frame is nowhere darker than
+        // 30, so a dark pixel would be padding.
+        assert!(image.iter().all(|&v| v >= 30.0), "no padding");
+    }
+
+    /// A face far away gets the full 2.7 times its box around it.
+    #[test]
+    fn a_face_far_away_is_shown_with_2_7_times_its_box_around_it() {
+        assert_eq!(
+            learned_pad_region(160, 120, (70, 50, 20, 20)),
+            (53, 33, 54, 54)
+        );
+    }
+
+    /// A face so close that 2.7 times its box would leave the frame gets as
+    /// much around it as the frame holds, in the box's own proportions.
+    #[test]
+    fn a_close_face_is_shown_with_as_much_around_it_as_the_frame_holds() {
+        assert_eq!(
+            learned_pad_region(160, 120, (40, 20, 80, 80)),
+            (21, 1, 119, 119)
+        );
+        // A box taller than wide keeps its shape: 60 by 100 grows by 1.19.
+        assert_eq!(
+            learned_pad_region(160, 120, (50, 10, 60, 100)),
+            (45, 1, 71, 119)
+        );
+    }
+
+    /// A face at the edge of the frame: the region is moved inside the frame
+    /// rather than padded with darkness.
+    #[test]
+    fn a_face_at_the_edge_is_shown_with_the_region_moved_inside_the_frame() {
+        assert_eq!(
+            learned_pad_region(160, 120, (0, 40, 40, 40)),
+            (0, 6, 108, 108)
+        );
+        assert_eq!(
+            learned_pad_region(160, 120, (130, 0, 30, 30)),
+            (79, 0, 81, 81)
+        );
     }
 
     /// Issue #74. The settings app and `namtor-cli enroll` save what they
