@@ -6,6 +6,17 @@
 //! D-Bus struct to a JSON sample and asserts no field name carries a
 //! forbidden biometric / matcher term. The scan is exercised by
 //! `tests/privacy_scan.rs` so CI fails if anyone widens the contract.
+//!
+//! One thing that is a picture does reach the UI: the enrollment preview
+//! (issue #47, [`crate::components::preview`]). It is not let through this
+//! scan. It travels in a type that cannot be serialized, so it cannot become
+//! a field of anything scanned here, and `tests/privacy_scan.rs` holds it to
+//! the few source files that show it.
+//!
+//! And one thing that is a match score: the similarity a recognition test
+//! reports (issue #51, [`crate::components::recognition_test`]). It is kept
+//! out of this scan's reach in the same way, and held to its source files
+//! by the same test file.
 
 use serde::Serialize;
 

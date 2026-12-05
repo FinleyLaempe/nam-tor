@@ -308,3 +308,44 @@ fn nonce_echo_validation() {
     let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
     assert_eq!(n, 0, "connection should be closed after nonce mismatch");
 }
+
+/// Issue #64: the module's own patience and the daemon's bound on a silent
+/// connection have to fit together. A client that prepared and went quiet
+/// used to hold the daemon for as long as it liked, and the authentication
+/// behind it timed out waiting for its hello. With the bounds the daemon
+/// runs with, the module's default timeout is long enough to be served.
+#[test]
+fn an_authentication_queued_behind_a_quiet_client_is_still_served() {
+    use namtor_daemon::listener::IDLE_TIMEOUT;
+    use namtor_pam::client::DEFAULT_TIMEOUT;
+
+    assert!(
+        IDLE_TIMEOUT < DEFAULT_TIMEOUT,
+        "a quiet client must be given up on before the client behind it gives up"
+    );
+
+    let dir = tempfile::tempdir().expect("tmpdir");
+    let dispatcher = Arc::new(MockVerifyDispatcher::new(Verdict::Match, 0.92));
+    let listener = make_listener(&dir, dispatcher);
+    let sock_path = dir.path().join("auth.sock");
+    let _h = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let _ = listener.accept_one_blocking();
+        }
+    });
+
+    // Prepares, and then says nothing and keeps its connection.
+    let (quiet, nonce) = connect_and_hello(&sock_path);
+    let _ = send_auth(&quiet, nonce, AuthPhase::Prepare, 1000, None);
+
+    let cfg = namtor_pam::client::AuthConfig {
+        socket: sock_path,
+        timeout: DEFAULT_TIMEOUT,
+        target_uid: 1000,
+        rhost: None,
+    };
+    let reply = namtor_pam::client::authenticate(&cfg)
+        .expect("the queued authentication must be answered inside the module's timeout");
+    assert_eq!(reply.verdict, Verdict::Match);
+    drop(quiet);
+}

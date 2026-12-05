@@ -1229,6 +1229,126 @@ fn a_version_mismatch_says_how_to_fix_it() {
     );
 }
 
+/// The daemon runs on demand: its unit is not enabled and is not meant to be,
+/// and the bus starts it when the app first talks to it. An unavailable
+/// daemon is therefore one the bus tried to start and could not. Its status
+/// and log say why. `systemctl is-enabled` answers "disabled" on every
+/// healthy install, and starting the unit by hand fails the same way the bus
+/// just did — the hint used to lead with both.
+#[test]
+fn an_unavailable_daemon_sends_the_user_to_its_log_not_to_enabling_it() {
+    use namtor_ui::client::ManagerError;
+    let said = "Could not activate remote peer 'org.namtor.Manager': \
+                activation request failed: unit failed";
+    let hint = namtor_ui::RecoveryHint::for_error(&ManagerError::DaemonUnavailable(said.into()))
+        .expect("an unavailable daemon must carry a recovery hint");
+    let steps = hint.steps.join(" ");
+    assert!(
+        steps.contains("systemctl status namtor-daemon"),
+        "the unit's status says why it did not start: {steps}"
+    );
+    assert!(
+        steps.contains("journalctl -u namtor-daemon"),
+        "and its log says the rest: {steps}"
+    );
+    assert!(
+        !steps.contains("is-enabled") && !steps.contains("systemctl start"),
+        "the unit is disabled by design and a manual start changes nothing: {steps}"
+    );
+    assert!(
+        steps.contains(said),
+        "what the bus said must survive to the screen: {steps}"
+    );
+}
+
+/// With no service file the bus has nothing to start. The remedy names the
+/// package that ships the file — `namtor` on all three distributions; there
+/// is no `namtor-daemon` package to reinstall.
+#[test]
+fn a_missing_service_names_the_package_that_ships_it() {
+    use namtor_ui::client::ManagerError;
+    let hint = namtor_ui::RecoveryHint::for_error(&ManagerError::ServiceNotRegistered)
+        .expect("a missing service must carry a recovery hint");
+    let steps = hint.steps.join(" ");
+    assert!(
+        steps.contains("Reinstall the namtor package"),
+        "the package to reinstall is `namtor`: {steps}"
+    );
+    assert!(
+        !steps.contains("namtor-daemon package"),
+        "no distribution ships a namtor-daemon package: {steps}"
+    );
+}
+
+/// Issue #43: being refused has nothing to do with the `namtor-auth` group —
+/// that group guards the PAM socket. What helps is authenticating as an
+/// administrator, and the hint used to send people to `usermod` instead.
+#[test]
+fn a_refused_operation_points_at_unlocking_not_at_a_group() {
+    use namtor_ui::client::ManagerError;
+    let hint =
+        namtor_ui::RecoveryHint::for_error(&ManagerError::Denied("org.namtor.manage".into()))
+            .expect("a refusal must carry a recovery hint");
+    let steps = hint.steps.join(" ");
+    assert!(
+        steps.contains("administrator"),
+        "say whose password is needed: {steps}"
+    );
+    assert!(
+        !steps.contains("namtor-auth") && !steps.contains("usermod"),
+        "group membership does not unlock anything: {steps}"
+    );
+}
+
+/// A window that was unlocked and no longer is — the daemon was restarted
+/// underneath it — gets `Challenge`. The window can unlock again where it
+/// stands, so the hint says that, and no longer sends the person to close
+/// the app and open it again.
+#[test]
+fn a_window_that_lost_its_unlock_is_told_how_to_get_it_back() {
+    use namtor_ui::client::ManagerError;
+    let hint =
+        namtor_ui::RecoveryHint::for_error(&ManagerError::Challenge("org.namtor.delete".into()))
+            .expect("a challenge must carry a recovery hint");
+    let steps = hint.steps.join(" ");
+    assert!(
+        steps.contains("Unlock again"),
+        "unlocking again is what helps: {steps}"
+    );
+    assert!(
+        !steps.contains("Close") && !steps.contains("open them again"),
+        "nobody has to restart the app for this: {steps}"
+    );
+    assert!(
+        steps.contains("repeat"),
+        "what was asked for was not done and has to be asked for again: {steps}"
+    );
+}
+
+/// An unlock nobody could be asked for is not a refusal, and the hint for it
+/// is not "enter the password": no dialog came up.
+#[test]
+fn an_unlock_nobody_could_be_asked_for_says_what_is_missing() {
+    use namtor_ui::client::ManagerError;
+    let hint = namtor_ui::RecoveryHint::for_error(&ManagerError::UnlockUnavailable(
+        "no authentication agent is running in this session".into(),
+    ))
+    .expect("it must carry a recovery hint");
+    let steps = hint.steps.join(" ");
+    assert!(
+        steps.contains("authentication agent"),
+        "say what has to be running: {steps}"
+    );
+    assert!(
+        steps.contains("sudo namtor-cli"),
+        "and the way that needs no dialog: {steps}"
+    );
+    assert!(
+        steps.contains("no authentication agent is running in this session"),
+        "the daemon's reason is kept: {steps}"
+    );
+}
+
 /// A camera held by another program is the most common way enrollment fails
 /// on a working machine. Before this it reached the screen as
 /// "Operation failed" over a nested chain ending in an ioctl name, and

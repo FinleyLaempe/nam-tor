@@ -97,7 +97,11 @@ mean_luma   = 0.4
 alternation = 0.01
 
 [emitter.lifecycle]
-max_on_ms = 2000
+# The longest the emitter stays on with nothing reading frames. A measurement
+# that is reading keeps it on for as long as it runs; the watchdog darkens it
+# this long after the last frame was asked for (a capture kept warm, a pull
+# that never returns).
+idle_off_ms = 2000
 
 [exposure]
 # Firmware AE acts on the ILLUMINATED frames only: they decay 217.6 -> 45.3 and

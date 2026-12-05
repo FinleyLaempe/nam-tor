@@ -3,8 +3,8 @@
 //!
 //! [`CaptureObservation`] is the daemon-internal aggregate of per-frame
 //! capture suitability signals (detection confidence, landmark stability,
-//! blur, pose frontality, illumination, retained embedding spread). It never
-//! crosses the D-Bus surface. The wire-safe projection is [`GuidanceProgress`],
+//! blur, pose frontality, illumination) and of how many head turns the kept
+//! frames cover. It never crosses the D-Bus surface. The wire-safe projection is [`GuidanceProgress`],
 //! which carries only bounded percentages, a coarse [`QualityBucket`], and a
 //! closed [`Guidance`] enum — no embeddings, thresholds, match scores,
 //! templates, pixels, keys, or nonces.
@@ -42,11 +42,65 @@ pub const QUALITY_MEDIUM_MAX: u32 = 66;
 
 // --- metric → observation mapping constants (task 3.5) ---------------------
 
-/// Yaw magnitude, in degrees, at which pose frontality reaches 0.
+// --- head turns (yaw) -------------------------------------------------------
+//
+// Enrollment asks the person to turn their head, counts the turns it has seen
+// ("angle variety"), stores templates by turn, and tells the person when they
+// have turned too far. All of that reads the same yaw, and all of it is laid
+// out here from two numbers, the wanted range and the limit, so that the
+// meter cannot ask for a turn the guidance calls a fault (issue #61).
+//
+// Within reach on the reference camera (Sonix 3277:0018, 640x360, measured
+// 2026-12-04 after the detector fix): yaw ran from −41° to +51° when the
+// owner turned their head as far as they would.
+
+/// Yaw magnitude, in degrees, up to which a turned head is what enrollment
+/// asks for: no fault, full marks for pose.
+pub const POSE_YAW_WANTED_DEG: f32 = 32.0;
+/// Yaw magnitude, in degrees, at which pose frontality reaches 0: turned too
+/// far to be of use. Between the wanted range and this the pose term falls
+/// off, and the guidance says so.
 pub const POSE_YAW_LIMIT_DEG: f32 = 45.0;
+
+/// Head turns the wanted range is divided into: far left, left, front,
+/// right, far right.
+pub const POSE_BINS: usize = 5;
+/// The turn that looks straight ahead.
+pub const POSE_FRONT_BIN: usize = POSE_BINS / 2;
+/// Yaw magnitude at which "front" ends: the middle quarter of the wanted
+/// range is looking at the camera.
+const POSE_YAW_FRONT_DEG: f32 = POSE_YAW_WANTED_DEG / 4.0;
+/// Yaw magnitude at which "far left" and "far right" begin: halfway between
+/// the front and the end of the wanted range, so that the outer turns can be
+/// filled without leaving it.
+const POSE_YAW_FAR_DEG: f32 = (POSE_YAW_FRONT_DEG + POSE_YAW_WANTED_DEG) / 2.0;
+/// Yaw, in degrees, at which one head turn ends and the next begins: −20, −8,
+/// 8 and 20 with the wanted range at 32.
+pub const POSE_BIN_EDGES_DEG: [f32; POSE_BINS - 1] = [
+    -POSE_YAW_FAR_DEG,
+    -POSE_YAW_FRONT_DEG,
+    POSE_YAW_FRONT_DEG,
+    POSE_YAW_FAR_DEG,
+];
+
+const _: () = assert!(POSE_YAW_WANTED_DEG < POSE_YAW_LIMIT_DEG);
+
+/// Which head turn a yaw belongs to, `0..POSE_BINS` from far left to far
+/// right. A yaw that is not a number counts as looking straight ahead.
+pub fn pose_bin(yaw_deg: f32) -> usize {
+    if !yaw_deg.is_finite() {
+        return POSE_FRONT_BIN;
+    }
+    POSE_BIN_EDGES_DEG
+        .iter()
+        .filter(|edge| yaw_deg >= **edge)
+        .count()
+}
+
 /// Roll magnitude, in degrees, at which pose frontality reaches 0. Tighter
 /// than yaw: a rolled face still shows both eyes, but the aligner's
-/// similarity transform amplifies roll error faster than yaw error.
+/// similarity transform amplifies roll error faster than yaw error. Roll is
+/// its own limit and has no wanted range: nobody is asked to tilt their head.
 pub const POSE_ROLL_LIMIT_DEG: f32 = 30.0;
 /// Inter-ocular distance over box width that a well-framed frontal face
 /// produces. Used to normalise [`FrameMetrics::landmark_spread`] into the
@@ -95,7 +149,13 @@ pub struct CaptureObservation {
     /// [`FACE_EXTENT_MIN`]/[`FACE_EXTENT_MAX`] rather than summed into the
     /// quality aggregate.
     pub face_extent: u8,
-    /// 0-100 retained embedding diversity.
+    /// 0-100 "angle variety": how many of the head turns ([`POSE_BINS`]) the
+    /// kept frames cover, as `EnrollmentCapture::diversity_percent` counts
+    /// them. A property of the reservoir, not of the frame.
+    ///
+    /// The name is from when this was the mean distance between the kept
+    /// embeddings, which says nothing about angles: embeddings are built to
+    /// be alike for one person from every side (issue #44).
     pub embedding_spread: u8,
 }
 
@@ -179,8 +239,8 @@ pub fn clamp_percent(p: f32) -> u32 {
 /// Weighted aggregate of the four quality-bearing observation fields
 /// (detection, blur, pose, illumination), each clamped to 100, combined with
 /// the fixed weights, then clamped to a 0-100 `u32`. `embedding_spread` and
-/// `landmark_stability` are not part of the quality aggregate (spread has its
-/// own diversity percent; stability feeds guidance only).
+/// `landmark_stability` are not part of the quality aggregate (the variety
+/// of head turns has its own percent; stability feeds guidance only).
 pub fn compute_quality_percent(obs: &CaptureObservation) -> u32 {
     let d = obs.detection_suitability.min(100) as f32;
     let b = obs.blur_estimate.min(100) as f32;
@@ -190,8 +250,9 @@ pub fn compute_quality_percent(obs: &CaptureObservation) -> u32 {
     clamp_percent(weighted)
 }
 
-/// Project the retained embedding spread into a 0-100 diversity percent. u8
-/// values above 100 clamp to 100.
+/// Project the variety of head turns ([`CaptureObservation::embedding_spread`])
+/// into the 0-100 diversity percent on the wire. u8 values above 100 clamp to
+/// 100.
 pub fn compute_diversity_percent(embedding_spread: u8) -> u32 {
     embedding_spread.min(100) as u32
 }
@@ -199,6 +260,20 @@ pub fn compute_diversity_percent(embedding_spread: u8) -> u32 {
 /// Scale a `0.0..=1.0` ratio into a 0-100 `u8`, clamping hostile inputs.
 fn pct(ratio: f32) -> u8 {
     clamp_percent(ratio * 100.0).min(100) as u8
+}
+
+/// How much of a pose's marks a yaw leaves, `0.0..=1.0`: all of them across
+/// the wanted range, then falling in a straight line to none at the limit.
+///
+/// It used to fall from 0°, so that the turns enrollment asks for cost
+/// quality and drew "face the camera" from about 22° (issue #61). A yaw that
+/// is not a number leaves none: there is no pose to rate.
+fn yaw_term(yaw_deg: f32) -> f32 {
+    if !yaw_deg.is_finite() {
+        return 0.0;
+    }
+    let beyond = (yaw_deg.abs() - POSE_YAW_WANTED_DEG).max(0.0);
+    1.0 - (beyond / (POSE_YAW_LIMIT_DEG - POSE_YAW_WANTED_DEG)).min(1.0)
 }
 
 /// Build a [`CaptureObservation`] from one frame's real measurements.
@@ -209,7 +284,11 @@ fn pct(ratio: f32) -> u8 {
 /// [`compute_quality_percent`] able to return only 20, 50 or 85 and left six
 /// of the nine [`Guidance`] variants unreachable.
 ///
-/// Two deliberate mappings:
+/// Three deliberate mappings:
+///
+/// * **A wanted head turn is not a fault (issue #61).** The yaw part of the
+///   pose term is flat up to [`POSE_YAW_WANTED_DEG`] and falls only beyond
+///   it; roll has no such range.
 ///
 /// * **Pose is gated on geometry (review finding F8).** Coincident landmarks
 ///   yield `yaw_deg == 0.0` and `roll_deg == 0.0`, which is exactly what a
@@ -234,9 +313,8 @@ fn pct(ratio: f32) -> u8 {
 pub fn observation_from(m: &FrameMetrics, diversity: u32) -> CaptureObservation {
     let geometry_usable = m.landmark_spread.is_finite() && m.landmark_spread >= MIN_LANDMARK_SPREAD;
     let pose_frontality = if geometry_usable {
-        let yaw_term = 1.0 - (m.yaw_deg.abs() / POSE_YAW_LIMIT_DEG).min(1.0);
         let roll_term = 1.0 - (m.roll_deg.abs() / POSE_ROLL_LIMIT_DEG).min(1.0);
-        pct(yaw_term.min(roll_term))
+        pct(yaw_term(m.yaw_deg).min(roll_term))
     } else {
         0
     };
@@ -264,7 +342,9 @@ pub fn observation_from(m: &FrameMetrics, diversity: u32) -> CaptureObservation 
 /// 5. `illumination < 30` → [`Guidance::BetterLighting`]
 /// 6. `blur_estimate < 30` → [`Guidance::HoldStill`]
 /// 7. `pose_frontality < 20` → [`Guidance::InsufficientPose`]
-/// 8. `pose_frontality < 50` → [`Guidance::FaceFront`]
+/// 8. `pose_frontality < 50` → [`Guidance::FaceFront`]: for yaw, from halfway
+///    between [`POSE_YAW_WANTED_DEG`] and [`POSE_YAW_LIMIT_DEG`], and so
+///    never inside the turns enrollment asks for
 /// 9. all key fields (detection, blur, pose, illumination) `>= 70` →
 ///    [`Guidance::LookingGood`]
 /// 10. else → [`Guidance::Capturing`]
@@ -765,9 +845,9 @@ mod tests {
                 yaw_deg: 44.0,
                 ..good_metrics()
             },
-            // FaceFront: a recoverable turn.
+            // FaceFront: a recoverable turn, past what enrollment asks for.
             FrameMetrics {
-                yaw_deg: 25.0,
+                yaw_deg: 40.0,
                 ..good_metrics()
             },
             // LookingGood.
@@ -847,16 +927,134 @@ mod tests {
         );
     }
 
+    /// Past the wanted range the person is told to turn back. (This pinned
+    /// 35° until issue #61, when the pose term began to fall at 0°: the
+    /// guidance said "face the camera" from about 22°, inside the turns the
+    /// meter was asking for.)
     #[test]
-    fn turned_head_yields_face_front_guidance() {
-        let m = FrameMetrics {
-            yaw_deg: 35.0,
-            ..good_metrics()
+    fn a_head_turned_past_the_wanted_range_yields_face_front_guidance() {
+        for yaw in [40.0, -40.0] {
+            let m = FrameMetrics {
+                yaw_deg: yaw,
+                ..good_metrics()
+            };
+            assert_eq!(
+                derive_guidance(&observation_from(&m, 50)),
+                Guidance::FaceFront,
+                "yaw {yaw}"
+            );
+        }
+    }
+
+    /// Issue #61: "angle variety" fills only when the head is turned to at
+    /// least 20° each way, and the guidance called that a fault and the
+    /// quality dropped for it. Whatever turn the meter asks for must be had
+    /// at full marks.
+    #[test]
+    fn a_head_turn_the_meter_asks_for_is_not_a_fault() {
+        let frontal = observation_from(&good_metrics(), 50);
+        let mut yaw = -POSE_YAW_WANTED_DEG;
+        while yaw <= POSE_YAW_WANTED_DEG {
+            let m = FrameMetrics {
+                yaw_deg: yaw,
+                ..good_metrics()
+            };
+            let obs = observation_from(&m, 50);
+            assert_eq!(
+                obs.pose_frontality, frontal.pose_frontality,
+                "yaw {yaw}: the pose term must not fall inside the wanted range"
+            );
+            assert_eq!(
+                compute_quality_percent(&obs),
+                compute_quality_percent(&frontal),
+                "yaw {yaw}: nor the displayed quality"
+            );
+            assert_eq!(derive_guidance(&obs), Guidance::LookingGood, "yaw {yaw}");
+            yaw += 1.0;
+        }
+    }
+
+    /// Too far is still a fault: from the end of the wanted range the pose
+    /// term falls in a straight line to nothing at the limit.
+    #[test]
+    fn beyond_the_wanted_range_the_pose_term_falls_to_nothing_at_the_limit() {
+        let pose = |yaw: f32| {
+            let m = FrameMetrics {
+                yaw_deg: yaw,
+                roll_deg: 0.0,
+                ..good_metrics()
+            };
+            observation_from(&m, 50).pose_frontality
+        };
+        assert_eq!(pose(POSE_YAW_WANTED_DEG), 100);
+        let halfway = (POSE_YAW_WANTED_DEG + POSE_YAW_LIMIT_DEG) / 2.0;
+        assert_eq!(pose(halfway), 50);
+        assert_eq!(pose(-halfway), 50, "the same to the left");
+        assert_eq!(pose(POSE_YAW_LIMIT_DEG), 0);
+        assert_eq!(pose(80.0), 0);
+        assert_eq!(pose(f32::NAN), 0, "an unmeasurable yaw is not a pose");
+
+        let guidance = |yaw: f32| {
+            derive_guidance(&observation_from(
+                &FrameMetrics {
+                    yaw_deg: yaw,
+                    ..good_metrics()
+                },
+                50,
+            ))
         };
         assert_eq!(
-            derive_guidance(&observation_from(&m, 50)),
-            Guidance::FaceFront
+            guidance(POSE_YAW_LIMIT_DEG - 1.0),
+            Guidance::InsufficientPose
         );
+        assert_eq!(
+            guidance(POSE_YAW_LIMIT_DEG + 5.0),
+            Guidance::InsufficientPose
+        );
+    }
+
+    /// The turns, the wanted range and the limit hang together: every turn
+    /// has room inside the wanted range, the far ones included, and the
+    /// range ends before the limit.
+    #[test]
+    fn every_head_turn_lies_within_the_wanted_range() {
+        assert_eq!(POSE_BIN_EDGES_DEG, [-20.0, -8.0, 8.0, 20.0]);
+        let far = POSE_BIN_EDGES_DEG[POSE_BINS - 2];
+        assert!(far < POSE_YAW_WANTED_DEG && POSE_YAW_WANTED_DEG < POSE_YAW_LIMIT_DEG);
+        for (i, edge) in POSE_BIN_EDGES_DEG.iter().enumerate() {
+            assert_eq!(
+                *edge,
+                -POSE_BIN_EDGES_DEG[POSE_BINS - 2 - i],
+                "left and right are alike"
+            );
+        }
+
+        let turns: Vec<usize> = [-26.0, -14.0, 0.0, 14.0, 26.0]
+            .into_iter()
+            .map(pose_bin)
+            .collect();
+        assert_eq!(turns, [0, 1, 2, 3, 4]);
+        assert_eq!(pose_bin(-POSE_YAW_WANTED_DEG), 0);
+        assert_eq!(pose_bin(POSE_YAW_WANTED_DEG), POSE_BINS - 1);
+        assert_eq!(pose_bin(f32::NAN), POSE_FRONT_BIN);
+    }
+
+    /// Roll is not something enrollment asks for, and keeps the straight
+    /// line from 0° to its own limit.
+    #[test]
+    fn roll_keeps_its_own_limit_and_has_no_wanted_range() {
+        let pose = |roll: f32| {
+            let m = FrameMetrics {
+                yaw_deg: 0.0,
+                roll_deg: roll,
+                ..good_metrics()
+            };
+            observation_from(&m, 50).pose_frontality
+        };
+        assert_eq!(pose(0.0), 100);
+        assert_eq!(pose(POSE_ROLL_LIMIT_DEG / 2.0), 50);
+        assert_eq!(pose(-POSE_ROLL_LIMIT_DEG / 2.0), 50);
+        assert_eq!(pose(POSE_ROLL_LIMIT_DEG), 0);
     }
 
     /// Review finding F8. Coincident landmarks make `yaw_deg`/`roll_deg`

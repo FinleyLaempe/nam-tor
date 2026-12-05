@@ -119,20 +119,36 @@ impl FaceDetector {
     }
 }
 
+/// Detector-input pixels per frame pixel: the one factor, the same in both
+/// directions, by which a frame is scaled to fit the detector's input. What
+/// the scaled frame does not cover — below it or to its right — is padding.
+///
+/// The frame used to be stretched to the input's shape instead. A 640x360
+/// frame in a 640x640 input made every face 1.78 times as tall as it is wide,
+/// which is not what the model was trained on.
+fn fit_scale(width: u32, height: u32, iw: usize, ih: usize) -> f32 {
+    if width == 0 || height == 0 {
+        return 1.0;
+    }
+    (iw as f32 / width as f32).min(ih as f32 / height as f32)
+}
+
 pub fn preprocess(frame: &[u8], width: u32, height: u32, iw: usize, ih: usize) -> Vec<u8> {
     let mut input = vec![0f32; 3 * iw * ih];
-    let sx = width as f32 / iw as f32;
-    let sy = height as f32 / ih as f32;
+    let scale = fit_scale(width, height, iw, ih);
+    let (fw, fh) = (width as usize, height as usize);
     for y in 0..ih {
+        let src_y = (y as f32 / scale) as usize;
+        if src_y >= fh {
+            // Padding below the frame; the rows are already zero.
+            break;
+        }
         for x in 0..iw {
-            let src_x = (x as f32 * sx) as usize;
-            let src_y = (y as f32 * sy) as usize;
-            let src_idx = src_y * width as usize + src_x;
-            let gray = if src_idx < frame.len() {
-                frame[src_idx] as f32
-            } else {
-                0.0
-            };
+            let src_x = (x as f32 / scale) as usize;
+            if src_x >= fw {
+                break;
+            }
+            let gray = frame.get(src_y * fw + src_x).map_or(0.0, |&v| v as f32);
             for c in 0..3 {
                 input[c * iw * ih + y * iw + x] = gray;
             }
@@ -156,6 +172,9 @@ fn postprocess_multi(
 ) -> Result<Vec<Detection>, WorkerError> {
     let strides = [8usize, 16, 32];
     let mut candidates: Vec<Detection> = Vec::new();
+    // Detector pixels back to frame pixels: the inverse of the scale the
+    // frame went in by (`preprocess`).
+    let to_frame = 1.0 / fit_scale(orig_w, orig_h, iw, ih);
 
     for &stride in &strides {
         let gw = iw / stride;
@@ -181,31 +200,58 @@ fn postprocess_multi(
         let obj = obj.ok_or_else(|| WorkerError::Infer("Missing obj output".into()))?;
         let bbox = bbox.ok_or_else(|| WorkerError::Infer("Missing bbox output".into()))?;
 
+        // Everything below indexes these by grid cell. A model whose outputs
+        // do not cover the grid is the wrong model, and has to be an error
+        // here: an index out of bounds would abort the daemon.
+        let expect = |name: &str, len: usize, per_cell: usize| {
+            if len < count * per_cell {
+                Err(WorkerError::Infer(format!(
+                    "{name} holds {len} values, the {gw}x{gh} grid needs {}",
+                    count * per_cell
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        expect(&cls_key, cls.len(), 1)?;
+        expect(&obj_key, obj.len(), 1)?;
+        expect(&bbox_key, bbox.len(), 4)?;
+        if let Some(kps) = kps {
+            expect(&kps_key, kps.len(), 10)?;
+        }
+
         for i in 0..count {
             let cls_val = cls[i];
             let obj_val = obj[i];
             let score = cls_val * obj_val;
-            if score < score_thr {
+            // A score that is not a number compares false with everything,
+            // the threshold included.
+            if score.is_nan() || score < score_thr {
                 continue;
             }
 
+            // The grid cell's corner, in detector pixels. Landmarks are
+            // offsets from it.
             let cx = (i % gw) as f32 * s;
             let cy = (i / gw) as f32 * s;
 
-            let l = bbox[i * 4] * s;
-            let t = bbox[i * 4 + 1] * s;
-            let r = bbox[i * 4 + 2] * s;
-            let b = bbox[i * 4 + 3] * s;
+            // The box is its centre's offset from the cell and the logarithm
+            // of its size, in strides (OpenCV `FaceDetectorYN::postProcess`).
+            let centre_x = cx + bbox[i * 4] * s;
+            let centre_y = cy + bbox[i * 4 + 1] * s;
+            let box_w = bbox[i * 4 + 2].exp() * s;
+            let box_h = bbox[i * 4 + 3].exp() * s;
 
-            let x1 = cx - l;
-            let y1 = cy - t;
-            let x2 = cx + r;
-            let y2 = cy + b;
-
-            let x = x1 / iw as f32 * orig_w as f32;
-            let y = y1 / ih as f32 * orig_h as f32;
-            let w = (x2 - x1) / iw as f32 * orig_w as f32;
-            let h = (y2 - y1) / ih as f32 * orig_h as f32;
+            let x = (centre_x - box_w / 2.0) * to_frame;
+            let y = (centre_y - box_h / 2.0) * to_frame;
+            let w = box_w * to_frame;
+            let h = box_h * to_frame;
+            // `exp` overflows on a large output. A box that is not finite is
+            // not a face, and in the overlap test it would decide the fate
+            // of the real ones.
+            if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
+                continue;
+            }
 
             let mut landmarks = Landmarks {
                 right_eye: (0.0, 0.0),
@@ -216,8 +262,8 @@ fn postprocess_multi(
             };
 
             if let Some(kps) = kps {
-                let scale_x = orig_w as f32 / iw as f32;
-                let scale_y = orig_h as f32 / ih as f32;
+                let scale_x = to_frame;
+                let scale_y = to_frame;
                 let points: [(f32, f32); 5] = [
                     (
                         (cx + kps[i * 10] * s) * scale_x,
@@ -299,6 +345,189 @@ fn iou(a: &FaceBox, b: &FaceBox) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Outputs of a 640x640 YuNet for one face, on the stride-32 grid only:
+    /// at column `c`, row `r`, with the given raw box values.
+    fn one_face_at_stride_32(
+        c: usize,
+        r: usize,
+        bbox: [f32; 4],
+        kps: [f32; 10],
+    ) -> std::collections::HashMap<String, Vec<f32>> {
+        let cells = 20 * 20;
+        let idx = r * 20 + c;
+        let mut cls = vec![0.0; cells];
+        let mut obj = vec![0.0; cells];
+        let mut boxes = vec![0.0; cells * 4];
+        let mut points = vec![0.0; cells * 10];
+        cls[idx] = 0.9;
+        obj[idx] = 0.9;
+        boxes[idx * 4..idx * 4 + 4].copy_from_slice(&bbox);
+        points[idx * 10..idx * 10 + 10].copy_from_slice(&kps);
+        std::collections::HashMap::from([
+            ("cls_32".to_string(), cls),
+            ("obj_32".to_string(), obj),
+            ("bbox_32".to_string(), boxes),
+            ("kps_32".to_string(), points),
+        ])
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// YuNet's box output is the centre's offset from its grid cell and the
+    /// logarithm of the size, both in strides (OpenCV `FaceDetectorYN`,
+    /// `face_detect.cpp`: `cx = (c + b0) * s`, `w = exp(b2) * s`). It was
+    /// read as four edge distances, which gives a box about a third of the
+    /// face that grows with the logarithm of its size: measured on the
+    /// reference camera, 0.7 % to 2.6 % of the frame however close the
+    /// person came, so the wizard said "move closer" until the face no
+    /// longer fitted the picture (issue #44).
+    #[test]
+    fn a_box_is_decoded_as_centre_offset_and_log_size() {
+        let outputs =
+            one_face_at_stride_32(10, 6, [0.25, -0.5, 4.0_f32.ln(), 5.0_f32.ln()], [0.0; 10]);
+
+        let found = postprocess_multi(&outputs, 640, 640, 640, 640, 0.6, 0.3).unwrap();
+
+        assert_eq!(found.len(), 1);
+        let b = &found[0].box_;
+        // Centre (10.25, 5.5) strides = (328, 176); size (4, 5) strides.
+        assert!(close(b.w, 128.0) && close(b.h, 160.0), "size {b:?}");
+        assert!(close(b.x, 264.0) && close(b.y, 96.0), "corner {b:?}");
+    }
+
+    /// Two faces on the stride-32 grid of a 640x640 input, each given as
+    /// `(column, row, cls, obj, raw box)`.
+    fn two_faces(
+        a: (usize, usize, f32, f32, [f32; 4]),
+        b: (usize, usize, f32, f32, [f32; 4]),
+    ) -> std::collections::HashMap<String, Vec<f32>> {
+        let cells = 20 * 20;
+        let mut cls = vec![0.0; cells];
+        let mut obj = vec![0.0; cells];
+        let mut boxes = vec![0.0; cells * 4];
+        for (c, r, cls_v, obj_v, bbox) in [a, b] {
+            let idx = r * 20 + c;
+            cls[idx] = cls_v;
+            obj[idx] = obj_v;
+            boxes[idx * 4..idx * 4 + 4].copy_from_slice(&bbox);
+        }
+        std::collections::HashMap::from([
+            ("cls_32".to_string(), cls),
+            ("obj_32".to_string(), obj),
+            ("bbox_32".to_string(), boxes),
+            ("kps_32".to_string(), vec![0.0; cells * 10]),
+        ])
+    }
+
+    const ORDINARY_BOX: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+    /// The outputs are indexed by grid cell. A model whose outputs are
+    /// shorter than the grid — the wrong file, a truncated one — used to be
+    /// an index out of bounds, and release builds abort on panic: the whole
+    /// daemon went down with it.
+    #[test]
+    fn outputs_shorter_than_the_grid_are_an_error_not_a_panic() {
+        let mut outputs = one_face_at_stride_32(10, 6, ORDINARY_BOX, [0.0; 10]);
+        for key in ["cls_32", "obj_32", "bbox_32", "kps_32"] {
+            let mut short = outputs.clone();
+            short.insert(key.to_string(), vec![0.5; 7]);
+            assert!(
+                postprocess_multi(&short, 640, 640, 640, 640, 0.6, 0.3).is_err(),
+                "a short {key} must be refused"
+            );
+        }
+        outputs.remove("kps_32");
+        assert!(
+            postprocess_multi(&outputs, 640, 640, 640, 640, 0.6, 0.3).is_ok(),
+            "landmarks are optional; their absence is not an error"
+        );
+    }
+
+    /// `NaN < threshold` is false, so a score that is not a number used to
+    /// pass the threshold.
+    #[test]
+    fn a_score_that_is_not_a_number_is_not_a_detection() {
+        let outputs = two_faces(
+            (3, 3, f32::NAN, 0.9, ORDINARY_BOX),
+            (10, 6, 0.9, 0.9, ORDINARY_BOX),
+        );
+        let found = postprocess_multi(&outputs, 640, 640, 640, 640, 0.6, 0.3).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].box_.score.is_finite());
+    }
+
+    /// The size is `exp` of a model output and can overflow. A box that is
+    /// not finite is not a face, and must not take a real one with it: in
+    /// the overlap test such a box compares as overlapping nothing or
+    /// everything, depending on the arithmetic.
+    #[test]
+    fn a_box_that_is_not_finite_is_dropped_and_takes_nothing_with_it() {
+        let outputs = two_faces(
+            (3, 3, 0.99, 0.99, [0.0, 0.0, 1000.0, 1.0]),
+            (10, 6, 0.9, 0.9, ORDINARY_BOX),
+        );
+        let found = postprocess_multi(&outputs, 640, 640, 640, 640, 0.6, 0.3).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let b = &found[0].box_;
+        assert!(b.x.is_finite() && b.y.is_finite() && b.w.is_finite() && b.h.is_finite());
+        assert!(close(b.w, 1.0_f32.exp() * 32.0), "the ordinary face: {b:?}");
+    }
+
+    /// A 640x360 frame goes into the 640x640 detector at its own shape, with
+    /// the rest of the input left black. It used to be stretched to fill
+    /// it, which made every face 1.78 times as tall as it is wide.
+    #[test]
+    fn a_wide_frame_is_padded_not_stretched() {
+        let (w, h) = (640u32, 360u32);
+        // Each row has its own grey level, so a stretch is visible.
+        let frame: Vec<u8> = (0..h)
+            .flat_map(|y| std::iter::repeat_n((y % 251) as u8, w as usize))
+            .collect();
+
+        let input = preprocess(&frame, w, h, 640, 640);
+        let (samples, _rest) = input[..640 * 640 * 4].as_chunks::<4>();
+        let plane: Vec<f32> = samples.iter().map(|b| f32::from_le_bytes(*b)).collect();
+
+        for y in [0usize, 1, 100, 359] {
+            assert_eq!(
+                plane[y * 640 + 320],
+                (y % 251) as f32,
+                "row {y} is the frame's row {y}"
+            );
+        }
+        for y in [360usize, 500, 639] {
+            assert_eq!(plane[y * 640 + 320], 0.0, "row {y} is padding");
+        }
+    }
+
+    /// Boxes and landmarks come back in frame pixels through the same
+    /// uniform scale the frame went in by.
+    #[test]
+    fn detections_map_back_through_the_padding() {
+        let kps = [0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let outputs = one_face_at_stride_32(10, 6, [0.25, -0.5, 4.0_f32.ln(), 5.0_f32.ln()], kps);
+
+        // 640x360 fits a 640x640 input at scale 1: detector pixels are
+        // frame pixels.
+        let same = postprocess_multi(&outputs, 640, 640, 640, 360, 0.6, 0.3).unwrap();
+        let b = &same[0].box_;
+        assert!(close(b.w, 128.0) && close(b.h, 160.0), "{b:?}");
+        assert!(close(b.x, 264.0) && close(b.y, 96.0), "{b:?}");
+        let eye = same[0].landmarks.right_eye;
+        assert!(close(eye.0, 336.0) && close(eye.1, 200.0), "{eye:?}");
+
+        // 1280x720 fits at scale 1/2: everything is twice as large in the
+        // frame, in both directions alike.
+        let half = postprocess_multi(&outputs, 640, 640, 1280, 720, 0.6, 0.3).unwrap();
+        let b = &half[0].box_;
+        assert!(close(b.w, 256.0) && close(b.h, 320.0), "{b:?}");
+        assert!(close(b.x, 528.0) && close(b.y, 192.0), "{b:?}");
+        let eye = half[0].landmarks.right_eye;
+        assert!(close(eye.0, 672.0) && close(eye.1, 400.0), "{eye:?}");
+    }
 
     #[test]
     fn iou_identical_boxes() {

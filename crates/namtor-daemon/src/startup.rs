@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use namtor_proto::pam::AuthReply;
 
+use crate::acl::SocketAcl;
 use crate::listener::{LifecycleDispatch, Listener};
 use crate::DaemonError;
 
@@ -25,10 +26,10 @@ pub struct Started {
 /// failure (e.g. permission denied, path occupied and not removable).
 pub fn bind(
     path: &Path,
-    auth_gid: u32,
+    acl: impl Into<SocketAcl>,
     dispatcher: Arc<dyn LifecycleDispatch>,
 ) -> Result<Started, DaemonError> {
-    let listener = Listener::bind(path, auth_gid, dispatcher)?;
+    let listener = Listener::bind(path, acl, dispatcher)?;
     tracing::info!(path = %listener.path().display(), "listening");
     Ok(Started {
         listener,
@@ -45,10 +46,10 @@ pub fn bind(
 pub fn from_fd(
     fd: std::os::fd::RawFd,
     path: std::path::PathBuf,
-    auth_gid: u32,
+    acl: impl Into<SocketAcl>,
     dispatcher: Arc<dyn LifecycleDispatch>,
 ) -> Result<Started, DaemonError> {
-    let listener = Listener::from_fd(fd, path, auth_gid, dispatcher)?;
+    let listener = Listener::from_fd(fd, path, acl, dispatcher)?;
     tracing::info!(path = %listener.path().display(), fd, "listening");
     Ok(Started {
         listener,

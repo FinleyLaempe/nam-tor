@@ -45,11 +45,47 @@ This document defines the visual and interaction language for the Nam-tor manage
 - **Interaction**: Row is an `AccessibleRole::ListItem`. Toggle controls the active status.
 - **No biometric data**: Never show raw scores, embeddings, or template metadata.
 
+#### Recognition Test (Profiles page; issue #51)
+- **Container**: one `AdwPreferencesGroup` titled "Test recognition", below
+  the profile list and the "Add a profile" group. Present only when at least
+  one profile is enrolled.
+- **Action row**: "Scan your face once" with a `_Test` button as its
+  activatable suffix, and a `GtkSpinner` beside it while a test runs. The
+  button is insensitive for the length of the test.
+- **Result row** (an `AccessibleRole::Status` region, hidden before the first
+  test): a headline and one line of detail, with an icon and a libadwaita
+  tone class. "Looking for your face…" while the daemon is looking, then one
+  of: "Recognised" / "Not recognised" with
+  "Similarity 71 % (accepted from 36 %) · Liveness check passed"; "Not
+  recognised" with the liveness failure and **no** number; "No face found";
+  "No profile to compare with"; "Camera is busy"; or why the test was not run.
+- **Wording**: the number is a *similarity*. It is never called a
+  probability, an accuracy or a confidence; `tests/recognition_test.rs`
+  checks every string the group can show.
+- **Not frozen**: the call takes as long as a login looks at the camera. It
+  runs on a worker thread and reports back to the main loop.
+- **Not kept**: the daemon answers an unlocked window about its own user
+  (spec §8.3). The report goes from the reply into the result row and nowhere
+  else; `tests/privacy_scan.rs` holds it to that.
+
 #### Enrollment Capture Page
-- **Container**: `AdwPreferencesPage` with four groups (hero, signals, counters, actions).
+- **Container**: `AdwPreferencesPage` with five groups (preview, hero, signals, counters, actions).
+- **Camera preview** (untitled group, first on the page; issue #47):
+  - A `GtkPicture` in a `.card`, 320×180 before the first frame, showing what
+    the camera sees: 8-bit grey, at most 320 px on a side, **mirrored**, so
+    that the person can centre their face. Refreshed about ten times a
+    second, in place: the page is rebuilt on every progress poll and the
+    picture is not.
+  - A dimmed caption under it saying that the preview is only shown here and
+    is not stored. The line is part of the feature, not decoration.
+  - On this page only. The stopped, review, saving and error pages have no
+    picture, and leaving the capture page drops the last frame.
+  - The daemon gives the picture to the connection that started the scan and
+    to nobody else (spec §9.1). Here it goes from the reply into the texture
+    and nowhere else; `tests/privacy_scan.rs` holds it to that.
 - **Hero** (untitled group):
-  - Face silhouette in a `.card` frame — the stand-in for the camera view.
-    **No camera preview** — privacy by design. Its tint follows
+  - Face silhouette in a `.card` frame. It is the scan's verdict, not its
+    picture: its tint follows
     `quality_bucket` (high `.success`, medium `.dim-label`, low `.warning`).
   - Guidance headline in `.title-1` — the largest text on the page, because
     it is the only actionable element. Styled from the *typed* guidance and
@@ -169,12 +205,16 @@ Setup Page → Capture Page → Review Page
 
 | State | Trigger | Visual Representation |
 |---|---|---|
-| **Loading** | App Start | `AdwStatusPage` with spinner, "Connecting…" |
-| **Ready** | D-Bus connected | Profile list rendered; status banner "up" |
-| **Unreachable**| D-Bus timeout/error | `AdwStatusPage` with retry action (no list, no toolbar) |
+| **Connecting** | App start, Retry | Gate page "Connecting…" with a spinner, nothing to press |
+| **Authenticating** | Connected; the password dialog is up | Gate page "Waiting for authentication…" |
+| **Ready** | Unlocked | Profile list rendered; status banner "up" |
+| **Locked** | Unlock refused; or the daemon was restarted and answers `Challenge` | Gate page "Locked" with Unlock (same connection) |
+| **No dialog** | Nobody could be asked for the password | Gate page with the daemon's reason, what to do, Try Again |
+| **Other version** | The daemon lacks an interface this app needs | Gate page with the restart command, Retry |
+| **Unreachable**| D-Bus timeout/error | Gate page with retry action (no list) |
 | **Enrolling: Setup** | User clicks "Enroll" | Setup page with name entry |
 | **Enrolling: Capturing** | Start clicked | Capture page with progress, Stop button |
-| **Enrolling: Stopped** | Stop clicked | Review page with Save/Resume/Discard |
+| **Enrolling: Stopped** | Stop clicked, or the daemon paused an unwatched scan | Stopped page with Review/Resume/Cancel; a paused scan says why |
 | **Enrolling: Saving** | Save clicked | Spinner overlay, "Saving…" |
 | **Enrolling: Error** | Operation failed | Error banner with retry/dismiss |
 
@@ -214,6 +254,30 @@ Every page has a consistent header bar with:
 - **Recovery**: Bullet list of steps (start daemon, check logs, reinstall)
 - **Action**: "Retry" button re-attempts connection
 - **Never**: Show the profile list with disabled controls, show empty space
+
+### 6.2a Gate pages and waiting for the daemon (issues #45, #58, #60)
+The pages that stand in for the whole app are built by `Shell` and put on
+all three destinations: `show_connecting`, `show_authenticating`,
+`show_locked`, `show_locked_again`, `show_unlock_unavailable`,
+`show_unlock_waiting`, `show_version_mismatch`, `show_offline`. A page for
+something under way has a spinner and no button; every other one has exactly
+one button, which unlocks the connection there is or connects again.
+
+- **Nothing that waits for the daemon runs on the GTK thread.** Connecting,
+  unlocking, every action behind a button, the scan's progress poll and its
+  preview are made on a worker thread and come back through the main loop
+  (`app.rs`, module docs). The window is presented before the daemon has
+  been contacted.
+- **One action at a time.** While one is out, presses do nothing; after
+  250 ms the controls are visibly off (`Shell::set_busy`) until it is back.
+  Shorter than that nothing changes on screen, so a click does not flicker.
+- **A password dialog only when somebody asked for it**: at start, and from
+  Retry, Unlock and Try Again. A window the daemon has forgotten shows
+  "Locked" and waits for the button.
+- **The app keeps its own time** for a progress poll (10 s) and a
+  recognition test (15 s); the connection itself gives up on any call after
+  150 s (`namtor_client::dbus_client::METHOD_TIMEOUT`), which outlasts the
+  120 s the daemon gives a password dialog.
 
 ### 6.3 Error State (Recoverable)
 - **When**: Enrollment fails, polkit denied, low diversity
@@ -288,14 +352,25 @@ sync. `AppController` renders through the components below.
 ### 9.3 Enrollment Components (`components/enrollment.rs`, `components/review.rs`)
 - `EnrollmentViewComponent::render(None, …)`: name entry, privacy notice, Start
 - `EnrollmentViewComponent::render(Some(view), …)`: the capture page above
-- `EnrollmentViewComponent::render_stopped(…)`: stopped summary + Review/Cancel
+- `EnrollmentViewComponent::render_stopped(…)`: stopped summary + Review/Resume/Cancel,
+  and why the scan stopped when the daemon paused it (issue #57)
 - `ReviewViewComponent::render(…)`: the review page above
+
+### 9.3a Camera Preview (`components/preview.rs`)
+`CameraPreview` (the picture and its caption, built once per enrollment
+component) and `mirrored_rgb()` (grey frame to mirrored RGB bytes). The only
+place in the app that handles a picture.
 
 ### 9.3b Scan Feedback (`components/scan_feedback.rs`)
 Shared building blocks for both scan pages: `silhouette()`, `hero()` /
 `hero_with()`, `meter_row()`, `count_row()`, `attention_row()`. Keeping them
 in one module is what stops the capture and review screens from drifting
 apart again.
+
+### 9.3c Recognition Test (`components/recognition_test.rs`)
+`RecognitionTestView` (the group, built once per window and kept across
+renders of the Profiles page) and `summarize`, the pure function from a
+test's outcome to the two lines shown for it.
 
 ### 9.4 Profile List (`components/profile_list.rs`)
 - `ProfileListView`: Renders `PresenterModel.profiles` as rows

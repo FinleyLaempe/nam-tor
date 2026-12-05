@@ -165,7 +165,7 @@ time. To complete setup after install:
 2. **Enroll your face** through the enrollment wizard.
 3. **Choose which PAM services to enable** (e.g. `gdm-password`) via the
    Settings toggle. The Settings app enables PAM services through the
-   D-Bus `org.namtor.Manager2` interface (polkit-authorized); it adds the
+   D-Bus `org.namtor.Manager2` interface (the app has unlocked the daemon once, with an administrator password, through polkit); it adds the
    display-manager user to `namtor-auth` and inserts the transactional
    `pam_namtor.so` block for you.
 
@@ -213,6 +213,20 @@ with mode `0660`, owner `root:namtor-auth`. Do not grant the daemon write
 access to `/run/namtor` or try to chown a self-bound socket to root: the
 daemon is deliberately unprivileged. Direct execution without systemd is
 a debugging mode and requires an explicitly writable `NAMTOR_SOCKET` path.
+
+Because the service is not enabled at boot, **nothing runs until a client
+asks for it**. The bus starts the daemon when a message is addressed to
+`org.namtor.Manager`, and for no other reason. A client must therefore talk
+to the daemon directly and read the bus's answer, never decide from
+`ListNames` or `NameHasOwner` whether to try: both report "not running" for
+a daemon that is merely waiting to be started, and a client that believes
+them never starts it (#42 — the settings app did exactly that and showed the
+daemon as unreachable after every install, boot and upgrade).
+`cargo test -p namtor-client --test connect_activates_the_daemon` runs the
+client's handshake against a private `dbus-daemon` with an activatable,
+not-running stand-in and fails if the handshake does not start it. It needs
+`dbus-daemon` on `PATH` and skips without it unless
+`NAMTOR_REQUIRE_BUS_TESTS` is set, which CI does.
 
 On Arch, `pre_install` establishes the system identities **before payload
 extraction**. A running D-Bus broker can notice new policy files immediately,

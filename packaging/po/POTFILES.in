@@ -5,9 +5,21 @@
 # One path per line, relative to the repo root. Only user-visible strings
 # (labels, error messages, recovery guidance) are extracted; no biometric
 # data, thresholds, or model identifiers appear in translatable strings.
-crates/namtor-ui/src/bin/wizard.rs
+#
+# Every source under crates/namtor-ui/src that hands a string literal to
+# tr() or tr_args() is listed, and nothing else. The test
+# potfiles_lists_every_source_that_has_translatable_strings in
+# crates/namtor-ui/tests/privacy_scan.rs fails when a source is missing here
+# or a line no longer names one.
+crates/namtor-ui/src/app.rs
 crates/namtor-ui/src/components/enrollment.rs
+crates/namtor-ui/src/components/pam_services.rs
+crates/namtor-ui/src/components/preview.rs
 crates/namtor-ui/src/components/profile_list.rs
+crates/namtor-ui/src/components/recognition_test.rs
 crates/namtor-ui/src/components/recovery.rs
 crates/namtor-ui/src/components/review.rs
+crates/namtor-ui/src/components/scan_feedback.rs
+crates/namtor-ui/src/components/system_status.rs
 crates/namtor-ui/src/shell.rs
+crates/namtor-ui/src/view_model.rs

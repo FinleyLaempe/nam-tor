@@ -64,6 +64,26 @@ Setup is Settings-only. No CLI or root shell is needed:
 
 PAM services are **off by default** at install time. No PAM config is edited during package installation. The Settings app enables PAM services per-service through the D-Bus `org.namtor.Manager2` interface (polkit-authorized); it adds the display-manager user to `namtor-auth` and inserts the transactional `pam_namtor.so` block for you.
 
+### Unlocking the Settings app
+
+Managing face authentication takes an administrator. When the Settings app starts it asks for an administrator password once, through the desktop's own authentication dialog (polkit action `org.namtor.manage`); the window then stays unlocked until it is closed. Until it is unlocked nothing can be changed: no profile enrolled, deleted or renamed — your own included, because a face added to an account is a way into it — and no PAM service switched. Looking is free.
+
+The app itself never runs as root. The daemon remembers which connection was unlocked and forgets it when that connection closes; no other program inherits it. From a terminal, `sudo namtor-cli …` needs no unlock.
+
+A desktop session without a polkit authentication agent cannot show the dialog; the app says so instead of pretending the password was refused.
+
+### Enrolling
+
+The enrollment page shows a small live picture of what the infrared camera sees, mirrored, so that you can centre your face. It is shown only to the window that started the scan, it is low-resolution, and it is neither stored nor logged; see [the design spec](docs/superpowers/specs/2026-08-04-nam-tor-design.md) for the exact limits.
+
+"Angle variety" counts head turns: straight ahead, a little and further to the left, a little and further to the right. Turn your head slowly both ways until it is full. The infrared emitter stays on for as long as the scan runs and goes dark when you stop; a scan that the app has stopped watching is paused by the daemon after a few seconds.
+
+**Test recognition** on the Profiles page runs one check against your enrolled profiles and shows how similar the match was, next to the similarity from which a match is accepted. It is a similarity, not a probability, and it says nothing about how often a stranger would be accepted. The test grants nothing and does not count towards the failed-attempt backoff of real logins.
+
+### After upgrading to 0.4.0
+
+Enroll again. Profiles made with earlier releases were built from a stretched camera image and without correcting head tilt; they still load, but they match worse against what 0.4.0 sees. Local polkit rules written for the old action ids (`org.namtor.enroll-self`, `enroll-other`, `delete`, `configure`, `configure-pam`, `restart-daemon`) no longer match anything: there is one action now.
+
 ### Per-service opt-in
 
 Each PAM service (`gdm-password`, `sddm`, `sudo`, `su`, `polkit-1`, etc.) is toggled independently. The Settings app classifies every service as `safe`, `risky`, or `unsupported` and refuses to enable unsupported services (e.g. `sshd`, which is refused because `pam_namtor` rejects `PAM_RHOST`). You pick the services you want; nothing is enabled blanket.

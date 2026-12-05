@@ -1,4 +1,4 @@
-.TH NAMTOR-DAEMON 8 "2026-09-16" "namtor 0.1.0" "System Manager's Manual"
+.TH NAMTOR-DAEMON 8 "2026-12-05" "namtor 0.4.0" "System Manager's Manual"
 .SH NAME
 namtor\-daemon \- Nam-tor infrared face authentication daemon
 .SH SYNOPSIS
@@ -21,10 +21,55 @@ privilege boundary.
 .PP
 The daemon runs as the unprivileged
 .I namtor
-user with an empty capability bounding set. Raw camera frames, embeddings
-and match scores never leave the daemon: the authentication socket carries
-only a pass/fail verdict, and the management interface on the system bus
-carries only coarse progress and guidance.
+user with an empty capability bounding set. Embeddings never leave the
+daemon, and the authentication socket carries only a pass/fail verdict.
+The management interface on the system bus carries coarse progress and
+guidance, with two deliberate exceptions described under
+.BR "MANAGEMENT INTERFACE" .
+.SH MANAGEMENT INTERFACE
+The daemon owns
+.B org.namtor.Manager
+on the system bus and is started on demand by the first message addressed
+to that name. Its object
+.I /org/namtor/Manager
+carries the versioned interfaces
+.BR org.namtor.Manager ,
+.B org.namtor.Manager2
+and
+.BR org.namtor.Manager3 ,
+and three smaller ones beside them.
+.TP
+.B org.namtor.Access1
+.BR Unlock ()
+asks the caller's user to authenticate as an administrator through polkit
+(action
+.BR org.namtor.manage ).
+A success is remembered for the caller's bus connection until that
+connection closes. Until a caller has unlocked, every method that changes
+something answers
+.BR org.namtor.Error.Challenge ;
+reading is not restricted beyond the caller's own data. root needs no
+unlock, so
+.B sudo namtor\-cli
+works where no authentication agent is running. Peers on the PAM socket
+are never authorised for management.
+.TP
+.B org.namtor.Preview1
+.BR GetFrame ()
+returns a low-resolution greyscale picture of what the camera sees during
+an enrolment, to the connection that started that enrolment and to no
+other. It is held in memory only and dropped when capturing stops.
+.TP
+.B org.namtor.Test1
+.BR Recognize ()
+runs one verification for an unlocked caller against that caller's own
+profiles and reports whether it matched, the similarity and the
+acceptance threshold as whole percentages, and whether the liveness check
+passed. It grants nothing and does not count towards the failed-attempt
+backoff of real authentications.
+.PP
+An enrolment that its client has stopped polling is paused after a few
+seconds: the camera stream stops and the emitter goes dark.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -48,6 +93,17 @@ detection.
 .I /usr/share/namtor/install-manifest.toml
 Install manifest consulted at startup to resolve installed paths.
 .SH ENVIRONMENT
+.TP
+.B RUST_LOG
+Log filter, in the syntax of the
+.B tracing
+crate; the default is
+.BR info .
+Per-frame measurements of an enrolment are logged at
+.B debug
+under
+.BR namtor_daemon::manager::session .
+They describe geometry and exposure, never the face itself.
 .TP
 .B NAMTOR_WORKER_BIN
 Fallback path to the executable re-exec'd as the sandboxed inference

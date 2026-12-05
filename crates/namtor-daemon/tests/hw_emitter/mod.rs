@@ -31,9 +31,12 @@
 //! * **RAII off** — [`ArmedEmitter`] forces `payload_off` on `Drop`. A
 //!   panicking assertion still disarms, because `Drop` runs during unwind.
 //! * **Watchdog** — the caller drives a [`Watchdog`] built
-//!   [`from_quirks`](Watchdog::from_quirks) (`max_on_ms = 2000` for the
-//!   reference device) and calls [`ArmedEmitter::force_off`] the moment it
-//!   expires. See [`watchdog_for`].
+//!   [`from_quirks`](Watchdog::from_quirks) (2000 ms for the reference
+//!   device) and calls [`ArmedEmitter::force_off`] the moment it expires.
+//!   See [`watchdog_for`]. This bound is the harness's own: the daemon
+//!   keeps the emitter on for as long as a measurement reads frames (issue
+//!   #46), but a test that drives the emitter by hand keeps every armed
+//!   window short.
 //!
 //! No ioctl is hand-rolled: everything goes through the shipped
 //! `namtor_camera::emitter_ctrl` / `namtor_camera::watchdog` API.
@@ -69,17 +72,21 @@ pub fn emitter_cfg(dirs: &[PathBuf], vid_pid: &str) -> Option<(PathBuf, EmitterC
     None
 }
 
-/// A watchdog bounding how long the emitter may stay lit, taken from the
-/// device's own `[emitter.lifecycle] max_on_ms` (2000 ms on the reference
-/// camera). The caller must poll [`Watchdog::check_expired`] in its frame
-/// loop and force the emitter off when it fires.
+/// A watchdog bounding how long one armed window of a test may last, taken
+/// from the device's own `[emitter.lifecycle] idle_off_ms` (2000 ms on the
+/// reference camera). The caller must poll [`Watchdog::check_expired`] in
+/// its frame loop and force the emitter off when it fires.
 pub fn watchdog_for<'a>(cfg: &EmitterCfg, clock: &'a SystemClock) -> Watchdog<'a, SystemClock> {
     Watchdog::from_quirks(cfg, clock)
 }
 
-/// The emitter's `max_on_ms` budget, for logging and loop bounds.
+/// The length [`watchdog_for`] allows one armed window, for logging and
+/// loop bounds.
 pub fn max_on_ms(cfg: &EmitterCfg) -> u32 {
-    cfg.lifecycle.as_ref().map(|l| l.max_on_ms).unwrap_or(2000)
+    cfg.lifecycle
+        .as_ref()
+        .map(|l| l.idle_off_ms)
+        .unwrap_or(2000)
 }
 
 /// An armed IR emitter that turns itself off again no matter how the caller

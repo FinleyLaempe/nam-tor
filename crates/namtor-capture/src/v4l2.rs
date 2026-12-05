@@ -192,17 +192,7 @@ impl V4l2Stream {
         // enrollment broke every later capture, face unlock included, until a
         // restart. Found by the G1.5 teardown test on the reference camera.
         if !self.buffers.is_empty() {
-            let _ = self.streamoff();
-            self.unmap_all();
-            let mut free = V4l2Requestbuffers {
-                count: 0,
-                type_: self.buf_type,
-                memory: V4L2_MEMORY_MMAP,
-                ..Default::default()
-            };
-            // SAFETY: VIDIOC_REQBUFS with count 0 frees the queue's buffers;
-            // every mapping of them was just unmapped above.
-            let _ = unsafe { vidioc_reqbufs(self.file.as_raw_fd(), &mut free) };
+            let _ = self.release_buffers();
         }
 
         let mut rb = V4l2Requestbuffers {
@@ -218,6 +208,35 @@ impl V4l2Stream {
 
         self.buffers = (0..rb.count).map(|_| None).collect();
         Ok(rb.count)
+    }
+
+    /// Stops streaming and hands the queue's buffers back to the driver. The
+    /// device stays open, and [`Self::request_buffers`] takes buffers again.
+    ///
+    /// This, not stream-off, is what lets another opener have the node. A
+    /// vb2 queue is busy for as long as buffers are allocated in it, and
+    /// uvcvideo answers `VIDIOC_S_FMT` on a busy queue with EBUSY whichever
+    /// handle asks (`uvc_ioctl_s_fmt`: `vb2_is_busy`). Stream-off comes
+    /// first because the driver refuses to free a queue that is streaming,
+    /// the unmapping next so that no memory is left orphaned behind a
+    /// mapping. Does nothing on a stream that holds no buffers.
+    pub fn release_buffers(&mut self) -> Result<(), V4l2Error> {
+        let stopped = self.streamoff();
+        let held = !self.buffers.is_empty();
+        self.unmap_all();
+        if held {
+            let mut free = V4l2Requestbuffers {
+                count: 0,
+                type_: self.buf_type,
+                memory: V4L2_MEMORY_MMAP,
+                ..Default::default()
+            };
+            // SAFETY: VIDIOC_REQBUFS with count 0 frees the queue's buffers;
+            // every mapping of them was just unmapped above.
+            unsafe { vidioc_reqbufs(self.file.as_raw_fd(), &mut free) }
+                .map_err(|e| ioctl_err("VIDIOC_REQBUFS", e))?;
+        }
+        stopped
     }
 
     /// Queries and memory-maps every requested buffer.

@@ -6,6 +6,19 @@
 //! JSON and walks every field name recursively. If any forbidden substring
 //! appears, the test fails and names the leaking field. This is the CI
 //! enforcement of spec §9.2 ("no biometric data in the UI").
+//!
+//! There is one exception to "no frames", by the owner's decision (issue
+//! #47): while somebody is enrolling, the capture page shows them a small
+//! picture of what the camera sees, because nobody can centre their face
+//! from the word "centre". Nothing in this file is relaxed for it. The
+//! exception is pinned at the end, under "The camera preview", to exactly
+//! one type, the few source files that show it, and its strings.
+//!
+//! And one to "no scores", likewise by the owner's decision (issue #51): the
+//! Profiles page can run a recognition test and say how similar the face
+//! was. It is pinned after the preview, under "The recognition test", in the
+//! same way: one type that cannot be serialized, three source files, and
+//! strings that are all in the registry.
 
 use namtor_ui::privacy::{forbidden_fields, FORBIDDEN_SUBSTRINGS};
 use namtor_ui::{
@@ -457,6 +470,7 @@ fn populated_presenter_model_carries_no_biometrics() {
             frames_accepted: 10,
             guidance: "Looking good — keep going".into(),
         }),
+        scan_pause: Some(namtor_ui::view_model::ScanPause::Unwatched),
         error: Some(ErrorView {
             title: "Test".into(),
             detail: "detail".into(),
@@ -653,6 +667,95 @@ const UI_STRING_REGISTRY: &[(&str, &str)] = &[
     ("scan_feedback.rs", "What the scan is waiting on"),
     ("scan_feedback.rs", "What to do right now to improve the scan"),
     ("scan_feedback.rs", "—"),
+    (
+        "scan_feedback.rs",
+        "A silhouette whose color shows how usable the camera's view is",
+    ),
+    // preview.rs — the camera preview on the capture page (issue #47).
+    ("preview.rs", "Camera preview"),
+    (
+        "preview.rs",
+        "What the camera sees, mirrored, so you can center your face",
+    ),
+    (
+        "preview.rs",
+        "This preview is only shown here, while you scan. It is not stored.",
+    ),
+    // recognition_test.rs — "Test recognition" on the Profiles page (issue
+    // #51). Every string the file passes to tr()/tr_args(), which
+    // `the_registry_lists_every_string_of_the_recognition_test` enforces.
+    ("recognition_test.rs", "Test recognition"),
+    (
+        "recognition_test.rs",
+        "Check that your face is recognised before you rely on it. The test unlocks nothing and is not counted as a login attempt.",
+    ),
+    ("recognition_test.rs", "Test recognition group"),
+    (
+        "recognition_test.rs",
+        "Scan your face once and compare it with your profiles",
+    ),
+    ("recognition_test.rs", "_Test"),
+    ("recognition_test.rs", "Scan your face once"),
+    (
+        "recognition_test.rs",
+        "Look at the camera as you do to log in.",
+    ),
+    ("recognition_test.rs", "Looking for your face…"),
+    (
+        "recognition_test.rs",
+        "Keep looking at the camera. This takes a few seconds.",
+    ),
+    ("recognition_test.rs", "Recognised"),
+    ("recognition_test.rs", "Not recognised"),
+    (
+        "recognition_test.rs",
+        "The liveness check failed, so the face was not compared.",
+    ),
+    (
+        "recognition_test.rs",
+        "The face could not be compared. Try again.",
+    ),
+    ("recognition_test.rs", "No face found"),
+    (
+        "recognition_test.rs",
+        "Look straight at the camera from an arm's length and try again.",
+    ),
+    ("recognition_test.rs", "No profile to compare with"),
+    ("recognition_test.rs", "Enroll a face first."),
+    (
+        "recognition_test.rs",
+        "Similarity {} % (accepted from {} %)",
+    ),
+    ("recognition_test.rs", "Liveness check passed"),
+    ("recognition_test.rs", "Camera is busy"),
+    (
+        "recognition_test.rs",
+        "An enrollment, a login or another program is using the camera. Try again in a moment.",
+    ),
+    ("recognition_test.rs", "The test was not run"),
+    (
+        "recognition_test.rs",
+        "The Nam-tor daemon was restarted and no longer knows this window. Unlock again and repeat the test.",
+    ),
+    ("recognition_test.rs", "The test did not finish"),
+    (
+        "recognition_test.rs",
+        "The Nam-tor daemon did not answer in the time a test takes. The camera may have stopped delivering pictures. Try again; if it happens again, restart the daemon.",
+    ),
+    (
+        "recognition_test.rs",
+        "The Nam-tor daemon refused it for this user.",
+    ),
+    (
+        "recognition_test.rs",
+        "The running Nam-tor daemon is older than these settings. Restart it and try again.",
+    ),
+    (
+        "recognition_test.rs",
+        "The Nam-tor daemon did not answer.",
+    ),
+    ("recognition_test.rs", "The test could not be completed"),
+    ("recognition_test.rs", "The Nam-tor daemon said: {}"),
     ("shell.rs", "Nam-tor"),
     ("shell.rs", "Nam-tor settings"),
     ("shell.rs", "Loading…"),
@@ -665,6 +768,126 @@ const UI_STRING_REGISTRY: &[(&str, &str)] = &[
     ("shell.rs", "Profiles"),
     ("shell.rs", "Authentication"),
     ("shell.rs", "System"),
+    // shell.rs — the pages that stand in for the app while the daemon is
+    // being reached, or when it cannot be used (issues #45, #58, #60). Every
+    // string the file passes to tr()/tr_args(), which
+    // `the_registry_lists_every_string_of_the_shell` enforces.
+    ("shell.rs", "_Retry"),
+    ("shell.rs", "_Unlock"),
+    ("shell.rs", "Unlock"),
+    ("shell.rs", "Authenticate as an administrator"),
+    ("shell.rs", "_Try Again"),
+    ("shell.rs", "Try unlocking again"),
+    ("shell.rs", "Ask for the administrator password again"),
+    (
+        "shell.rs",
+        "Face authentication is managed by an administrator. Unlock once and this window stays unlocked until you close it.",
+    ),
+    (
+        "shell.rs",
+        "From a terminal, sudo works without unlocking: sudo namtor-cli …",
+    ),
+    ("shell.rs", "Connecting…"),
+    (
+        "shell.rs",
+        "The settings are contacting the Nam-tor daemon.",
+    ),
+    ("shell.rs", "Connecting to the Nam-tor daemon"),
+    ("shell.rs", "It is started now if it was not running."),
+    ("shell.rs", "Waiting for authentication…"),
+    ("shell.rs", "Waiting for the password dialog"),
+    (
+        "shell.rs",
+        "Enter an administrator password in the dialog that has opened. It may be behind this window.",
+    ),
+    (
+        "shell.rs",
+        "The settings app cannot communicate with the system daemon.",
+    ),
+    ("shell.rs", "Locked"),
+    ("shell.rs", "Administrator authentication required"),
+    (
+        "shell.rs",
+        "Nothing was changed. Unlock to enter an administrator password.",
+    ),
+    ("shell.rs", "This window is locked again"),
+    (
+        "shell.rs",
+        "The Nam-tor daemon was restarted and no longer knows this window. Nothing was changed. Unlock again, then repeat what you were doing.",
+    ),
+    (
+        "shell.rs",
+        "A polkit authentication agent has to be running in your session. Most desktops start one; a session without a desktop may not.",
+    ),
+    (
+        "shell.rs",
+        "No authentication agent is running in this session",
+    ),
+    (
+        "shell.rs",
+        "The authorization service (polkit) could not be asked",
+    ),
+    (
+        "shell.rs",
+        "Check that polkit is installed and running: systemctl status polkit",
+    ),
+    (
+        "shell.rs",
+        "The password dialog was not answered in time",
+    ),
+    (
+        "shell.rs",
+        "Try again and answer the password dialog. It may open behind this window.",
+    ),
+    ("shell.rs", "The Nam-tor daemon said: {}"),
+    ("shell.rs", "No password dialog could be shown"),
+    (
+        "shell.rs",
+        "These settings stay locked until an administrator has authenticated, and nothing could ask for the password.",
+    ),
+    ("shell.rs", "Nothing was changed."),
+    ("shell.rs", "A password request is already waiting"),
+    (
+        "shell.rs",
+        "A password dialog for Nam-tor has not been answered yet. Find it and answer or close it, then try again.",
+    ),
+    ("shell.rs", "Technical detail: {}"),
+    (
+        "shell.rs",
+        "Settings and the daemon are different versions",
+    ),
+    (
+        "shell.rs",
+        "The Nam-tor daemon that is running does not match these settings.",
+    ),
+    ("shell.rs", "The daemon has to be restarted"),
+    (
+        "shell.rs",
+        "The namtor packages were updated without restarting the daemon.",
+    ),
+    (
+        "shell.rs",
+        "Restart it: sudo systemctl restart namtor-daemon",
+    ),
+    (
+        "shell.rs",
+        "If that does not help, the two packages are from different releases: reinstall namtor and namtor-ui together",
+    ),
+    ("shell.rs", "Please wait while the daemon is contacted."),
+    ("shell.rs", "{}. {}"),
+    // enrollment.rs — the stopped page of a scan the daemon paused (issue
+    // #57), and going on with a scan from there.
+    ("enrollment.rs", "The scan was paused"),
+    (
+        "enrollment.rs",
+        "The camera was switched off because this window stopped following the scan for a few seconds. Nothing is lost: resume the scan, or review what it has collected.",
+    ),
+    ("enrollment.rs", "Resume _Scan"),
+    ("enrollment.rs", "Resume scan"),
+    (
+        "enrollment.rs",
+        "Switch the camera back on and go on scanning",
+    ),
     ("enrollment.rs", "Add New Profile"),
     ("enrollment.rs", "Profile Name"),
     ("enrollment.rs", "Profile name"),
@@ -896,5 +1119,484 @@ fn ui_string_registry_covers_all_ui_sources() {
     assert!(
         stale.is_empty(),
         "registry names UI sources that no longer exist: {stale:?}"
+    );
+}
+
+// ===========================================================================
+// The camera preview (issue #47): the one exception, and its limits
+// ===========================================================================
+//
+// What the owner agreed to, and what the daemon enforces: the picture goes to
+// the connection that started the enrollment session and to nobody else; it
+// is fetched by a method call, never broadcast; it is 8-bit grey, at most 320
+// samples on a side, held by the daemon only while the session captures and
+// zeroized after; nothing of it is written to disk or to a log.
+//
+// On this side of the bus that leaves three things to hold, and one test for
+// each: the picture stays out of everything the scan above covers, it is
+// handled in a known handful of source files and no others, and the page
+// that shows it says what becomes of it (the strings are in the registry
+// above, and `camera_preview.rs` checks the page says them).
+
+/// The picture goes from the D-Bus reply to the widget. It must never become
+/// part of the view model, which is cloned on every render, compared, and
+/// serializable. A scan in full flight, preview and all, leaves a model the
+/// scan above has nothing to say about.
+#[test]
+fn the_camera_preview_never_enters_the_view_model() {
+    use namtor_ui::fake::FakeManagerClient;
+    use namtor_ui::ProfilePresenter;
+
+    let mut presenter = ProfilePresenter::new(FakeManagerClient::new(), 1000);
+    presenter.start_enrollment_v3("Alice");
+    presenter.poll_progress_v3();
+    let frame = presenter
+        .preview_frame_v3()
+        .expect("the fake has a preview for a capturing session");
+    assert!(!frame.pixels.is_empty(), "there is a picture to keep out");
+
+    let model = presenter.model();
+    let hits = forbidden_fields(model);
+    assert!(hits.is_empty(), "the model leaked: {hits:?}");
+
+    // And not under some other name either: nothing in the model is a run of
+    // numbers as long as the picture.
+    fn longest_number_run(value: &serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Array(items) => {
+                let own = if items.iter().all(serde_json::Value::is_number) {
+                    items.len()
+                } else {
+                    0
+                };
+                items.iter().map(longest_number_run).fold(own, usize::max)
+            }
+            serde_json::Value::Object(map) => {
+                map.values().map(longest_number_run).max().unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+    let json = serde_json::to_value(model).expect("the model serializes");
+    assert!(
+        longest_number_run(&json) < frame.pixels.len(),
+        "the model carries an array the size of the preview: {json}"
+    );
+}
+
+/// The source files that may handle a picture, and what each does with it.
+/// Anything else under `src/` that names one of [`PICTURE_TOKENS`] fails
+/// `only_the_preview_handles_a_picture`.
+const PICTURE_SOURCES: &[(&str, &str)] = &[
+    (
+        "components/preview.rs",
+        "turns a frame into a texture on the picture",
+    ),
+    (
+        "components/enrollment.rs",
+        "puts the preview on the capture page and takes it off",
+    ),
+    (
+        "presenter.rs",
+        "fetches the frame for the session it is capturing",
+    ),
+    ("app.rs", "the refresh timer: presenter to picture"),
+    ("client.rs", "re-exports the type"),
+];
+
+/// What handling a picture looks like in this crate's source.
+const PICTURE_TOKENS: &[&str] = &[
+    // The type the picture arrives in, and the calls that pass it on.
+    "PreviewFrame",
+    "preview_frame",
+    "show_preview",
+    // The GTK types and calls that put image data on screen.
+    "MemoryTexture",
+    "Pixbuf",
+    "Picture",
+    "set_paintable",
+    "for_paintable",
+];
+
+/// Every `.rs` file under `dir`, as a path relative to `root`.
+fn rust_sources(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).expect("read source dir").flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_sources(root, &path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            let relative = path.strip_prefix(root).expect("under src");
+            out.push(relative.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// Before the preview, nothing in this crate could show a picture at all.
+/// Now exactly one thing can, and this keeps it at one: a second image path
+/// (another widget, another type, a thumbnail on the review page) has to
+/// be added to the list above, where it will be read by whoever reviews it.
+#[test]
+fn only_the_preview_handles_a_picture() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_sources(&src, &src, &mut files);
+    assert!(
+        files.iter().any(|f| f == "components/preview.rs"),
+        "the walk did not find the preview itself: {files:?}"
+    );
+
+    let mut strays = Vec::new();
+    for file in &files {
+        if PICTURE_SOURCES.iter().any(|(allowed, _)| allowed == file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(src.join(file)).expect("read source");
+        for token in PICTURE_TOKENS {
+            if text.contains(token) {
+                strays.push(format!("{file}: {token}"));
+            }
+        }
+    }
+    assert!(
+        strays.is_empty(),
+        "picture handling outside the camera preview (issue #47):\n{}",
+        strays.join("\n")
+    );
+
+    // The list must not outlive what it lists: an entry for a file that no
+    // longer touches a picture is a standing permission nobody is using.
+    for (allowed, _) in PICTURE_SOURCES {
+        let text = std::fs::read_to_string(src.join(allowed))
+            .unwrap_or_else(|e| panic!("{allowed} is listed and cannot be read: {e}"));
+        assert!(
+            PICTURE_TOKENS.iter().any(|t| text.contains(t)),
+            "{allowed} is listed as handling the preview and does not"
+        );
+    }
+}
+
+// ===========================================================================
+// The recognition test (issue #51): the other exception, and its limits
+// ===========================================================================
+//
+// What the owner agreed to, and what the daemon enforces: a connection that
+// has unlocked the manager may run one verification against its own user's
+// profiles and is told the verdict, the similarity and the line a login
+// accepts from as whole percentages, and whether the liveness check passed.
+// It is a method reply, never a signal; it is no login and counts for
+// nothing.
+//
+// "score" and "threshold" stay in the forbidden list, for field names and
+// for strings alike. On this side of the bus that leaves three things to
+// hold, and one check for each: the report cannot be serialized, it is
+// handled in a known handful of source files and no others, and every string
+// the page can show for it is in the registry above, where the wording scan
+// reads it. (`recognition_test.rs` holds the wording itself to "similarity".)
+
+/// `RecognitionReport` must not implement `Serialize`: the view model does,
+/// every field of it is scanned above, and a report that cannot be
+/// serialized cannot become one of those fields. If this stops compiling
+/// ("type annotations needed"), somebody has derived `Serialize` for it:
+/// take the derive out again rather than this check.
+const _: fn() = || {
+    trait AmbiguousIfSerialize<A> {
+        fn probe() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
+    struct IsSerialize;
+    impl<T: ?Sized + serde::Serialize> AmbiguousIfSerialize<IsSerialize> for T {}
+    let _ = <namtor_ui::client::RecognitionReport as AmbiguousIfSerialize<_>>::probe;
+};
+
+/// The source files that may handle a recognition report, and what each
+/// does with it. Anything else under `src/` that names one of
+/// [`REPORT_TOKENS`] fails `only_the_recognition_test_handles_a_report`.
+const REPORT_SOURCES: &[(&str, &str)] = &[
+    (
+        "components/recognition_test.rs",
+        "turns a report into the two lines of the result row",
+    ),
+    (
+        "app.rs",
+        "runs the test off the main thread and hands the reply to the row",
+    ),
+    ("client.rs", "re-exports the types"),
+];
+
+/// What handling a report looks like in this crate's source.
+const REPORT_TOKENS: &[&str] = &[
+    "RecognitionReport",
+    "RecognitionVerdict",
+    "LivenessCheck",
+    "test_recognition",
+    "similarity_percent",
+    "accept_from_percent",
+];
+
+/// The presenter and its model are the part of the app that is cloned,
+/// compared and serializable. The report goes past them, from the reply to
+/// the widget, and this keeps it that way: a second place that reads the
+/// similarity (a column in the profile list, a line in the model) has to be
+/// added to the list above, where it will be read by whoever reviews it.
+#[test]
+fn only_the_recognition_test_handles_a_report() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_sources(&src, &src, &mut files);
+    assert!(
+        files.iter().any(|f| f == "presenter.rs") && files.iter().any(|f| f == "view_model.rs"),
+        "the walk did not find the presenter and its model: {files:?}"
+    );
+
+    let mut strays = Vec::new();
+    for file in &files {
+        if REPORT_SOURCES.iter().any(|(allowed, _)| allowed == file) {
+            continue;
+        }
+        let text = std::fs::read_to_string(src.join(file)).expect("read source");
+        for token in REPORT_TOKENS {
+            if text.contains(token) {
+                strays.push(format!("{file}: {token}"));
+            }
+        }
+    }
+    assert!(
+        strays.is_empty(),
+        "a recognition report handled outside the recognition test (issue #51):\n{}",
+        strays.join("\n")
+    );
+
+    for (allowed, _) in REPORT_SOURCES {
+        let text = std::fs::read_to_string(src.join(allowed))
+            .unwrap_or_else(|e| panic!("{allowed} is listed and cannot be read: {e}"));
+        assert!(
+            REPORT_TOKENS.iter().any(|t| text.contains(t)),
+            "{allowed} is listed as handling a report and does not"
+        );
+    }
+}
+
+/// Every string literal handed to `tr(` or `tr_args(` in `src`, with the
+/// escapes of a Rust string literal undone.
+fn translated_literals(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Compared as bytes: `i` walks the source a byte at a time and is
+        // not always on a character boundary.
+        let call = ["tr_args(", "tr("]
+            .into_iter()
+            .find(|c| bytes[i..].starts_with(c.as_bytes()));
+        let standalone = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        let Some(call) = call.filter(|_| standalone) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + call.len();
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= bytes.len() || bytes[j] != b'"' {
+            // Not a literal: `tr(dest.title())` and the like.
+            i = j;
+            continue;
+        }
+        let mut literal = String::new();
+        let mut chars = src[j + 1..].char_indices().peekable();
+        let mut end = src.len();
+        while let Some((at, c)) = chars.next() {
+            match c {
+                '"' => {
+                    end = j + 1 + at + 1;
+                    break;
+                }
+                '\\' => match chars.next() {
+                    // A line continuation: the newline and the indentation
+                    // after it are not part of the string.
+                    Some((_, '\n')) => {
+                        while chars.peek().is_some_and(|(_, w)| w.is_whitespace()) {
+                            chars.next();
+                        }
+                    }
+                    Some((_, 'n')) => literal.push('\n'),
+                    Some((_, escaped)) => literal.push(escaped),
+                    None => {}
+                },
+                other => literal.push(other),
+            }
+        }
+        out.push(literal);
+        i = end;
+    }
+    out
+}
+
+/// The registry above is a list somebody has to keep. For the recognition
+/// test it is checked against the source, both ways: a string the page can
+/// show and the wording scan has never read, or an entry for a string that
+/// is no longer there, fails here.
+#[test]
+fn the_registry_lists_every_string_of_the_recognition_test() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/components/recognition_test.rs");
+    let source = std::fs::read_to_string(&path).expect("read the component");
+    let in_source: std::collections::BTreeSet<String> =
+        translated_literals(&source).into_iter().collect();
+    let in_registry: std::collections::BTreeSet<String> = UI_STRING_REGISTRY
+        .iter()
+        .filter(|(file, _)| *file == "recognition_test.rs")
+        .map(|(_, s)| (*s).to_string())
+        .collect();
+
+    assert!(
+        in_source.len() >= 20,
+        "the extractor found too little to be believed: {in_source:?}"
+    );
+    assert!(
+        in_source.contains("Similarity {} % (accepted from {} %)"),
+        "a literal on the line after its call is found: {in_source:?}"
+    );
+    assert!(
+        in_source
+            .iter()
+            .any(|s| s.ends_with("Try again in a moment.")
+                && s.starts_with("An enrollment, a login")
+                && !s.contains("  ")),
+        "a literal continued over two lines is joined: {in_source:?}"
+    );
+
+    let unregistered: Vec<_> = in_source.difference(&in_registry).collect();
+    assert!(
+        unregistered.is_empty(),
+        "strings the page can show that are not in UI_STRING_REGISTRY: {unregistered:#?}"
+    );
+    let stale: Vec<_> = in_registry.difference(&in_source).collect();
+    assert!(
+        stale.is_empty(),
+        "registry entries for strings recognition_test.rs no longer has: {stale:#?}"
+    );
+}
+
+/// The shell says the most when the app cannot be used: the pages for a
+/// daemon that is being contacted, cannot be reached, is locked, cannot ask
+/// for a password, or is another version. Every string it hands to
+/// `tr()`/`tr_args()` has to be in the registry, where the wording scan
+/// reads it.
+///
+/// One way only: the registry also lists strings the shell passes on from
+/// elsewhere (the destination titles), which are not literals in its source.
+#[test]
+fn the_registry_lists_every_string_of_the_shell() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shell.rs");
+    let source = std::fs::read_to_string(&path).expect("read the shell");
+    let in_source: std::collections::BTreeSet<String> =
+        translated_literals(&source).into_iter().collect();
+    let in_registry: std::collections::BTreeSet<String> = UI_STRING_REGISTRY
+        .iter()
+        .filter(|(file, _)| *file == "shell.rs")
+        .map(|(_, s)| (*s).to_string())
+        .collect();
+
+    assert!(
+        in_source.len() >= 40,
+        "the extractor found too little to be believed: {in_source:?}"
+    );
+    assert!(
+        in_source.contains("No password dialog could be shown")
+            && in_source.contains("Waiting for authentication…"),
+        "the gate pages are among them: {in_source:?}"
+    );
+    let unregistered: Vec<_> = in_source.difference(&in_registry).collect();
+    assert!(
+        unregistered.is_empty(),
+        "strings the shell can show that are not in UI_STRING_REGISTRY: {unregistered:#?}"
+    );
+}
+
+// ===========================================================================
+// Translations: what the template is extracted from (issue #65)
+// ===========================================================================
+
+/// `src` without the lines that are only a comment. A doc comment may show a
+/// `tr("…")` call as an example, and that is not a string of the app.
+fn without_comment_lines(src: &str) -> String {
+    src.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `packaging/po/POTFILES.in` is the list of sources the translation
+/// template is extracted from. A source that hands strings to `tr()` or
+/// `tr_args()` and is not on it has strings no translator ever sees: the
+/// list had seven files where thirteen had strings, among them the whole
+/// Authentication and System pages.
+///
+/// Derived from the source tree, like the registry's coverage above, so
+/// that the next file with a `tr()` call in it fails here until it is
+/// listed. The other way round as well: a path on the list that is not a
+/// source with strings is a line somebody will copy.
+#[test]
+fn potfiles_lists_every_source_that_has_translatable_strings() {
+    use std::collections::BTreeSet;
+
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo = crate_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("the crate is two levels below the repository root");
+    let potfiles = repo.join("packaging/po/POTFILES.in");
+    let listed: BTreeSet<String> = std::fs::read_to_string(&potfiles)
+        .unwrap_or_else(|e| panic!("read {}: {e}", potfiles.display()))
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+
+    let src = crate_dir.join("src");
+    let mut files = Vec::new();
+    rust_sources(&src, &src, &mut files);
+    let with_strings: BTreeSet<String> = files
+        .iter()
+        .filter(|file| {
+            let text = std::fs::read_to_string(src.join(file)).expect("read source");
+            !translated_literals(&without_comment_lines(&text)).is_empty()
+        })
+        .map(|file| format!("crates/namtor-ui/src/{file}"))
+        .collect();
+
+    // The walk and the extractor have to be believed before their verdict
+    // is: these have strings, and these have none.
+    for known in [
+        "shell.rs",
+        "app.rs",
+        "components/pam_services.rs",
+        "view_model.rs",
+    ] {
+        assert!(
+            with_strings.contains(&format!("crates/namtor-ui/src/{known}")),
+            "{known} has translatable strings and was not found: {with_strings:?}"
+        );
+    }
+    for none in ["lib.rs", "presenter.rs", "client.rs", "components/mod.rs"] {
+        assert!(
+            !with_strings.contains(&format!("crates/namtor-ui/src/{none}")),
+            "{none} hands no string literal to tr() and was counted: {with_strings:?}"
+        );
+    }
+
+    let missing: Vec<_> = with_strings.difference(&listed).collect();
+    assert!(
+        missing.is_empty(),
+        "sources with translatable strings that are not in packaging/po/POTFILES.in \
+         (add them, one path a line): {missing:#?}"
+    );
+    let stale: Vec<_> = listed.difference(&with_strings).collect();
+    assert!(
+        stale.is_empty(),
+        "packaging/po/POTFILES.in lists paths that are not sources of this app with \
+         translatable strings (remove them): {stale:#?}"
     );
 }

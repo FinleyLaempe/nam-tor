@@ -269,7 +269,7 @@ fn usa_5_render_stopped_shows_error() {
     common::run_gtk_test(move || {
         // With error: the rendered page must contain the error text.
         let mut comp = EnrollmentViewComponent::new();
-        let page = comp.render_stopped(Some(&view), Some(&error), || {}, || {});
+        let page = comp.render_stopped(Some(&view), Some(&error), None, || {}, || {}, || {});
         let texts = common::collect_widget_text(page.upcast_ref::<gtk4::Widget>());
         assert!(
             texts.iter().any(|t| t.contains("Save failed")),
@@ -281,7 +281,7 @@ fn usa_5_render_stopped_shows_error() {
         );
 
         // Without error: the rendered page must NOT contain the error text.
-        let page_no_err = comp.render_stopped(Some(&view), None, || {}, || {});
+        let page_no_err = comp.render_stopped(Some(&view), None, None, || {}, || {}, || {});
         let texts_no_err = common::collect_widget_text(page_no_err.upcast_ref::<gtk4::Widget>());
         assert!(
             !texts_no_err.iter().any(|t| t.contains("Save failed")),
@@ -290,13 +290,102 @@ fn usa_5_render_stopped_shows_error() {
     });
 }
 
+/// Issue #57: the stopped page of a scan the daemon paused says so, where a
+/// screen reader is told, and only then. And the page offers to go on with
+/// the scan: each of its three buttons does its own thing.
+#[test]
+fn the_stopped_page_says_why_a_scan_paused_and_offers_to_resume_it() {
+    use gtk4::prelude::*;
+    use namtor_ui::components::EnrollmentViewComponent;
+    use namtor_ui::ScanPause;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let view = EnrollmentViewV3 {
+        phase: "stopped".into(),
+        quality_percent: 80,
+        diversity_percent: 60,
+        frames_seen: 10,
+        frames_accepted: 8,
+        frames_rejected: 2,
+        quality_bucket: 2,
+        guidance: "Looking good".into(),
+    };
+
+    common::run_gtk_test(move || {
+        let pressed = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let log = |what: &'static str| {
+            let pressed = Rc::clone(&pressed);
+            move || pressed.borrow_mut().push(what)
+        };
+        let mut comp = EnrollmentViewComponent::new();
+
+        // Stopped by the person: no notice.
+        let page: gtk4::Widget = comp
+            .render_stopped(Some(&view), None, None, || {}, || {}, || {})
+            .clone()
+            .upcast();
+        assert!(
+            !common::text_of(&page).contains("The scan was paused"),
+            "{}",
+            common::text_of(&page)
+        );
+
+        // Paused by the daemon.
+        let page: gtk4::Widget = comp
+            .render_stopped(
+                Some(&view),
+                None,
+                Some(ScanPause::Unwatched),
+                log("review"),
+                log("resume"),
+                log("cancel"),
+            )
+            .clone()
+            .upcast();
+        let text = common::text_of(&page);
+        assert!(text.contains("The scan was paused"), "{text}");
+        assert!(text.contains("Nothing is lost"), "{text}");
+        assert!(
+            common::has_accessible_role(&page, gtk4::AccessibleRole::Status),
+            "the notice is announced: nobody pressed anything to get here"
+        );
+        assert!(
+            !common::has_accessible_role(&page, gtk4::AccessibleRole::Alert),
+            "a pause is not an error"
+        );
+
+        let resume = common::button_labelled(&page, "Resume _Scan").expect("a Resume button");
+        assert!(resume.uses_underline(), "reachable by its mnemonic");
+        assert!(
+            gtk4::test_accessible_has_property(&resume, gtk4::AccessibleProperty::Label),
+            "named for a screen reader"
+        );
+        for label in ["_Review Enrollment", "Resume _Scan", "Cancel"] {
+            common::button_labelled(&page, label)
+                .unwrap_or_else(|| panic!("no {label:?} button"))
+                .emit_clicked();
+        }
+        assert_eq!(*pressed.borrow(), ["review", "resume", "cancel"]);
+    });
+}
+
 // ===========================================================================
 // USA-6: auto-reconnect on ServiceNotRegistered/Transport
 // ===========================================================================
 
-/// USA-6: `AppController::retry_connection` must exist and be callable —
-/// it is the user-facing reconnect path. Verified by constructing a real
-/// `AppController` headlessly and calling `retry_connection`.
+/// USA-6: `AppController::retry_connection` is the user-facing reconnect
+/// path. It returns at once, the page says the daemon is being contacted,
+/// and a retry that finds no daemon ends on the offline page again.
+///
+/// The retry used to go to the *system* bus from inside this call, and this
+/// test once let it reach the real one: it passed only where no Nam-tor
+/// daemon was running, and since connecting starts an installed daemon (#42)
+/// it would have started the host's. A controller built for a test reaches
+/// the daemon through a connector that finds none and looks at no bus, so
+/// there is no bus address to redirect any more — which matters more now
+/// that the attempt runs on a worker thread, after this call has returned
+/// (issue #45).
 #[test]
 fn usa_6_reconnect_mechanism_present() {
     use namtor_ui::app::AppController;
@@ -311,31 +400,48 @@ fn usa_6_reconnect_mechanism_present() {
 
         let controller = AppController::new_offline_for_test(&app);
         let rc = controller.clone();
+        let page: gtk4::Widget = controller
+            .borrow()
+            .shell_for_test()
+            .profiles_page()
+            .clone()
+            .upcast();
 
         controller.borrow_mut().retry_connection(&rc);
 
         assert!(
+            common::text_of(&page).contains("Connecting"),
+            "while the daemon is contacted the page says so:\n{}",
+            common::text_of(&page)
+        );
+        assert!(
+            common::pump_until(common::SETTLE, || {
+                common::text_of(&page).contains("Cannot reach the Nam-tor daemon")
+            }),
+            "a retry that finds no daemon ends on the offline page:\n{}",
+            common::text_of(&page)
+        );
+        assert!(
+            common::text_of(&page).contains("built without a daemon to reach"),
+            "with the reason on it:\n{}",
+            common::text_of(&page)
+        );
+        assert!(
             controller.borrow().is_offline_for_test(),
-            "controller stays offline after failed retry (no daemon in test)"
+            "controller stays offline after a retry that finds no daemon"
         );
     });
 }
 
 // ===========================================================================
-// USA-8: Restart Daemon + View Logs wired; polkit action present
+// USA-8: Restart Daemon + View Logs wired
 // ===========================================================================
-
-/// USA-8: the polkit policy file must include the org.namtor.restart-daemon
-/// action. This is a documentation/resource file check, not a source-code
-/// scan — the policy XML is a build artifact, not Rust source.
-#[test]
-fn usa_8_polkit_restart_daemon_action_present() {
-    let policy = include_str!("../../../packaging/polkit-1/actions/org.namtor.policy");
-    assert!(
-        policy.contains("org.namtor.restart-daemon"),
-        "polkit policy must include org.namtor.restart-daemon action (USA-8)"
-    );
-}
+//
+// The policy used to declare `org.namtor.restart-daemon` for this, and a test
+// here required it. Nothing ever asked polkit about it — the row shows the
+// systemctl command — and since issue #43 the policy declares exactly the
+// one action the daemon asks about
+// (`namtor-daemon/tests/polkit_actions_match_policy.rs`).
 
 /// USA-8: `render_system_status` must produce a Troubleshooting group with
 /// "Restart Daemon" and "View System Logs" action rows. Verified by
@@ -981,22 +1087,38 @@ fn flipping_a_profile_switch_does_not_re_enter_the_controller() {
         assert!(rc.borrow().has_presenter_for_test());
         assert!(!rc.borrow().is_offline_for_test());
 
+        // Surviving is not the same as working. The flip must reach the
+        // daemon — a handler that swallowed the change would pass every
+        // assertion above. The daemon is asked off the GTK thread, so the
+        // change and the re-render that follows it arrive through the main
+        // loop.
+        use namtor_ui::ManagerClient;
+        assert!(
+            common::pump_until(common::SETTLE, || {
+                observer
+                    .list_profiles()
+                    .expect("list profiles")
+                    .iter()
+                    .any(|p| p.enabled == !before)
+            }),
+            "the toggle did not reach the daemon: {:?}",
+            observer.list_profiles()
+        );
+
         // The re-render replaces the rows, so the widget flipped above is
         // detached; the current tree is what the user sees.
+        assert!(
+            common::pump_until(common::SETTLE, || sw.root().is_none()),
+            "the list was not rendered again after the toggle"
+        );
         let after = common::count_widgets_of_type::<gtk4::Switch>(&root);
         assert_eq!(
             after, switches,
             "the list must still hold one switch per profile after re-render"
         );
-
-        // Surviving is not the same as working. The flip must have reached
-        // the daemon — a handler that swallowed the change would pass every
-        // assertion above.
-        use namtor_ui::ManagerClient;
-        let profiles = observer.list_profiles().expect("list profiles");
         assert!(
-            profiles.iter().any(|p| p.enabled == !before),
-            "the toggle did not reach the daemon: {profiles:?}"
+            rc.try_borrow_mut().is_ok(),
+            "the controller is still borrowed after the toggle came back"
         );
     });
 }
@@ -1114,14 +1236,20 @@ fn renaming_to_a_blank_name_keeps_the_dialog_open_and_changes_nothing() {
         entry.set_text("Bright Name");
         dialog.response("rename");
         assert!(!dialog.is_visible(), "a valid rename closes the dialog");
-        assert_eq!(
-            observer.list_profiles().expect("list")[0].name,
-            "Bright Name"
+        // The daemon is asked off the GTK thread; the new name is there, and
+        // on the page, once the main loop has its answer.
+        assert!(
+            common::pump_until(common::SETTLE, || {
+                observer.list_profiles().expect("list")[0].name == "Bright Name"
+            }),
+            "the rename did not reach the daemon: {:?}",
+            observer.list_profiles()
         );
+        common::wait_for_text(&root, "Bright Name");
 
         assert!(
-            rc.try_borrow().is_ok(),
-            "the controller is still mutably borrowed after the rename handler returned"
+            rc.try_borrow_mut().is_ok(),
+            "the controller is still borrowed after the rename came back"
         );
     });
 }
@@ -1507,6 +1635,52 @@ fn the_setup_pages_cancel_is_a_button_not_a_row() {
             cancel.halign(),
             gtk4::Align::Center,
             "a full-width cancel reads as another row in the form"
+        );
+    });
+}
+
+/// Issue #43: the app unlocks when it starts. A refusal — wrong password,
+/// dismissed dialog — leaves it locked, which is a different page from
+/// "daemon unreachable" and a different remedy.
+#[test]
+fn a_refused_unlock_shows_the_locked_page_not_the_offline_page() {
+    use namtor_client::types::ManagerError;
+    use namtor_ui::app::AppController;
+    use std::rc::Rc;
+
+    common::run_gtk_test(|| {
+        use gtk4::prelude::*;
+
+        let app = libadwaita::Application::builder()
+            .application_id("org.namtor.test.locked.controller")
+            .build();
+        let _guard = app.hold();
+        let controller = AppController::new_offline_for_test(&app);
+        let rc = Rc::clone(&controller);
+
+        let refused: namtor_client::types::ManagerResult<namtor_ui::DbusManagerClient> =
+            Err(ManagerError::Denied("org.namtor.manage".into()));
+        controller.borrow_mut().apply_connect_result(&rc, refused);
+
+        let texts = {
+            let c = controller.borrow();
+            common::collect_widget_text(
+                c.shell_for_test()
+                    .profiles_page()
+                    .upcast_ref::<gtk4::Widget>(),
+            )
+        };
+        assert!(
+            texts.iter().any(|t| t.contains("Locked")),
+            "a refused unlock must show the locked page: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Cannot reach")),
+            "and not the offline page: {texts:?}"
+        );
+        assert!(
+            !controller.borrow().has_presenter_for_test(),
+            "a locked app has no session with the daemon"
         );
     });
 }

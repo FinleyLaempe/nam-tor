@@ -241,6 +241,7 @@ fn activating_a_profile_row_toggles_the_profile_and_fires_the_callback_once() {
                 recorded.borrow_mut().push((id.to_string(), on));
             })),
             None,
+            None,
         );
         let root: gtk4::Widget = group.clone().upcast();
 
@@ -289,6 +290,7 @@ fn flipping_a_profile_switch_fires_the_callback_once_with_the_profile_id() {
                 recorded.borrow_mut().push((id.to_string(), on));
             })),
             None,
+            None,
         );
         let root: gtk4::Widget = group.clone().upcast();
 
@@ -303,6 +305,63 @@ fn flipping_a_profile_switch_fires_the_callback_once_with_the_profile_id() {
             toggles.borrow().as_slice(),
             [("profile-off".to_string(), true)],
             "one user flip must notify exactly once, with the profile id"
+        );
+    });
+}
+
+/// The daemon could delete a profile, the presenter could ask it to, and no
+/// widget anywhere offered it: the owner looked for the option and it was not
+/// there. Every profile row carries a delete button, and clicking it names
+/// the profile it sits on.
+#[test]
+fn every_profile_row_offers_delete_and_names_its_profile() {
+    common::run_gtk_test(move || {
+        animations_off();
+
+        let asked: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let recorded = Rc::clone(&asked);
+
+        let model = profile_model();
+        let view = ProfileListView::new();
+        let group = view.render_with_callback(
+            &model,
+            None,
+            None,
+            Some(Rc::new(move |id, name| {
+                recorded
+                    .borrow_mut()
+                    .push((id.to_string(), name.to_string()));
+            })),
+        );
+        let root: gtk4::Widget = group.clone().upcast();
+
+        let mut delete_buttons = Vec::new();
+        common::for_each_button(&root, &mut |button| {
+            let tooltip = button.tooltip_text().unwrap_or_default();
+            if tooltip.starts_with("Delete profile") {
+                delete_buttons.push(button.clone());
+            }
+        });
+        assert_eq!(
+            delete_buttons.len(),
+            model.profiles.len(),
+            "one delete button per profile"
+        );
+
+        let target = &model.profiles[0];
+        let button = delete_buttons
+            .iter()
+            .find(|b| {
+                b.tooltip_text()
+                    .is_some_and(|t| t.contains(target.name.as_str()))
+            })
+            .expect("a delete button that names the first profile");
+        button.emit_clicked();
+
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(target.id.clone(), target.name.clone())],
+            "the click must report the profile the button belongs to"
         );
     });
 }

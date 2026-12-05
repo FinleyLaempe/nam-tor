@@ -192,7 +192,10 @@ SESSION_BUS_UI=0
 SYSTEM_BUS_UI=0
 for f in "${UI_DBUS_SOURCES[@]}"; do
     SESSION_BUS_UI=$((SESSION_BUS_UI + $(count_matches 'Connection::session' "$f")))
-    SYSTEM_BUS_UI=$((SYSTEM_BUS_UI + $(count_matches 'Connection::system' "$f")))
+    # The client builds its connection with a method timeout, so the call
+    # is `connection::Builder::system()`; the plain constructor counts too.
+    SYSTEM_BUS_UI=$((SYSTEM_BUS_UI + $(count_matches 'Connection::system\(' "$f")))
+    SYSTEM_BUS_UI=$((SYSTEM_BUS_UI + $(count_matches 'Builder::system\(' "$f")))
 done
 if [[ "$SESSION_BUS_UI" -eq 0 ]]; then
     ok "no Connection::session references in the UI D-Bus client"
@@ -446,11 +449,18 @@ if grep -q 'NamtorControl::Sufficient' "$REPO_ROOT/crates/namtor-pam-config/src/
 else
     not_ok "namtor-pam-config editor missing default Sufficient"
 fi
-# Polkit policy for PAM reconfiguration exists.
-if grep -q 'org.namtor.configure-pam' "$POLKIT_POLICY"; then
-    ok "polkit action org.namtor.configure-pam declared"
+# Polkit policy: the one action that PAM reconfiguration (and every other
+# change) is unlocked by, owned by the daemon's user so that the daemon may
+# ask polkit about a caller (issue #43).
+if grep -q '<action id="org.namtor.manage">' "$POLKIT_POLICY"; then
+    ok "polkit action org.namtor.manage declared"
 else
-    not_ok "polkit action org.namtor.configure-pam missing"
+    not_ok "polkit action org.namtor.manage missing"
+fi
+if grep -q 'org.freedesktop.policykit.owner">unix-user:namtor<' "$POLKIT_POLICY"; then
+    ok "polkit action is owned by the daemon's user"
+else
+    not_ok "polkit action has no owner annotation for the daemon's user"
 fi
 
 # ---------------------------------------------------------------------------

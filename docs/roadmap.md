@@ -147,7 +147,7 @@ schema and loader, production capture layer built on M1's findings.
 - `namtor-probe` emitting a candidate quirks entry plus the exact `gh pr create` invocation
 - `IrUvc` and `RgbUvc` capture sources
 - **Tiered probing** (spec §4.10.1): MSXU tier runs silently with no prompt; vendor XU tier keeps the consent gate
-- **Emitter lifecycle** (spec §4.10.2): watchdog with a 2 s maximum on-time, `ExecStopPost=` teardown, start-up reconciliation forcing the emitter off before anything else
+- **Emitter lifecycle** (spec §4.10.2): watchdog that forces the emitter off 2 s after the last frame was read, `ExecStopPost=` teardown, start-up reconciliation forcing the emitter off before anything else
 - **Resume handling** (spec §4.10.3): logind `PrepareForSleep` subscription, device reconciliation and emitter re-application on resume, requests queued rather than failed during reconciliation
 - **Hotplug** (spec §4.10.4): udev rule on UVC add/remove, deterministic multi-camera selection order, selected device always reported in `namtor-cli status`
 - **Always-on detection** (spec §4.10.5): record `method = "always_on"` and surface the reduced protection rather than assuming strobe works

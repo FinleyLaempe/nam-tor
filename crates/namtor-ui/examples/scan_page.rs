@@ -7,7 +7,7 @@
 //! always talks to the real daemon; this borrows the same component with a
 //! fixed view so the page can be captured without a camera or a daemon.
 //!
-//! Run: cargo run -p namtor-ui --example scan_page -- [start|poor|angles|good|review-ok|review-thin|setup|saving|error]
+//! Run: cargo run -p namtor-ui --example scan_page -- [start|poor|angles|good|stopped|paused|review-ok|review-thin|setup|saving|error]
 //!
 //! With a second argument it writes the rendered page to that PNG and exits
 //! instead of staying on screen:
@@ -46,6 +46,26 @@ fn view(which: &str) -> EnrollmentViewV3 {
         frames_rejected: seen - acc,
         quality_bucket: bucket,
         guidance: GuidanceView::from_wire(g),
+    }
+}
+
+/// A stand-in for what the camera sends while scanning: 320x180 grey, a
+/// bright oval left of centre on a dark ground. On the page it has to appear
+/// right of centre, because the preview is a mirror.
+fn sample_preview() -> namtor_ui::client::PreviewFrame {
+    let (width, height) = (320u32, 180u32);
+    let pixels = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x as f32, y as f32)))
+        .map(|(x, y)| {
+            let (dx, dy) = ((x - 110.0) / 48.0, (y - 90.0) / 64.0);
+            let inside = 1.0 - (dx * dx + dy * dy);
+            (40.0 + 180.0 * inside.clamp(0.0, 1.0)) as u8
+        })
+        .collect();
+    namtor_ui::client::PreviewFrame {
+        width,
+        height,
+        pixels,
     }
 }
 
@@ -100,10 +120,21 @@ fn main() {
     app.connect_activate(move |app| {
         let mut comp = EnrollmentViewComponent::new();
         let mut rev = ReviewViewComponent::new();
-        let page: &adw::PreferencesPage = match which.as_str() {
+        let page: adw::PreferencesPage = match which.as_str() {
             w if w.starts_with("review") => rev.render(&review(w), || {}, || {}, || {}, false),
             "setup" => comp.render(None, true, |_| {}, || {}, || {}),
             "saving" => comp.render_saving(),
+            // Stopped by the person, and stopped by the daemon because the
+            // scan was not being watched (issue #57).
+            "stopped" => comp.render_stopped(Some(&view("good")), None, None, || {}, || {}, || {}),
+            "paused" => comp.render_stopped(
+                Some(&view("angles")),
+                None,
+                Some(namtor_ui::ScanPause::Unwatched),
+                || {},
+                || {},
+                || {},
+            ),
             "error" => comp.render_error(
                 "camera is busy: in use by another program",
                 Some(&ErrorView {
@@ -124,7 +155,14 @@ fn main() {
                 || {},
             ),
             w => comp.render(Some(&view(w)), true, |_| {}, || {}, || {}),
-        };
+        }
+        .clone();
+        // The capture states get a picture, as they do in the app once the
+        // first frame has arrived; `start` is the moment before that. The
+        // other pages have no preview to fill.
+        if !matches!(which.as_str(), "start" | "stopped" | "paused") {
+            comp.show_preview(&sample_preview());
+        }
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .default_width(480)
@@ -133,7 +171,7 @@ fn main() {
             .build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
-        toolbar.set_content(Some(page));
+        toolbar.set_content(Some(&page));
         window.set_content(Some(&toolbar));
         window.present();
 

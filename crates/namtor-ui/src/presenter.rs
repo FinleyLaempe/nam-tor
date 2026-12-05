@@ -51,20 +51,71 @@ pub struct ProfilePresenter<C: ManagerClient> {
     /// The session a `begin_save_v3` is currently committing, if any. Lets
     /// `finish_save_v3` discard a result whose session has since gone away.
     saving_session: Option<String>,
+    /// The daemon answered `Challenge`: it no longer knows this connection
+    /// as unlocked, which is what a restart of the daemon does to a window
+    /// that had unlocked. Not part of the model: it is not something a page
+    /// renders, it is something the app has to act on. See
+    /// [`Self::needs_unlock`].
+    needs_unlock: bool,
+}
+
+/// A presenter's state, detached from the GTK thread.
+///
+/// Every action of the presenter is a blocking call to the daemon followed by
+/// bookkeeping, and the daemon may take seconds: it opens the camera, loads a
+/// model, waits for the capture worker or for the store. The settings app
+/// therefore runs an action on a copy: [`ProfilePresenter::fork`] on the GTK
+/// thread, [`PresenterFork::run`] on a worker thread, and
+/// [`ProfilePresenter::join`] back on the GTK thread, which puts the outcome
+/// in place of what the presenter knew before. The action itself is the same
+/// synchronous method the tests call, so there is one state machine and not a
+/// second, asynchronous one beside it.
+///
+/// The caller runs one fork at a time and changes nothing on the presenter
+/// between `fork` and `join`: whatever it changed would be overwritten.
+pub struct PresenterFork<C: ManagerClient> {
+    client: Arc<C>,
+    model: PresenterModel,
+    name_index: std::collections::HashMap<String, String>,
+    uid: u32,
+    poll_failures: u8,
+    saving_session: Option<String>,
+    needs_unlock: bool,
+}
+
+impl<C: ManagerClient> PresenterFork<C> {
+    /// The state of a presenter that has done nothing yet.
+    pub fn new(client: Arc<C>, uid: u32) -> Self {
+        ProfilePresenter::from_arc(client, uid).fork()
+    }
+
+    /// Run a presenter action on this copy, on whatever thread this is
+    /// called from, and hand the copy back with the outcome in it.
+    pub fn run(self, action: impl FnOnce(&mut ProfilePresenter<C>)) -> Self {
+        let mut presenter = self.into_presenter();
+        action(&mut presenter);
+        presenter.fork()
+    }
+
+    /// A presenter with this state.
+    pub fn into_presenter(self) -> ProfilePresenter<C> {
+        ProfilePresenter {
+            client: self.client,
+            model: self.model,
+            name_index: self.name_index,
+            uid: self.uid,
+            pending_task: None,
+            poll_failures: self.poll_failures,
+            saving_session: self.saving_session,
+            needs_unlock: self.needs_unlock,
+        }
+    }
 }
 
 impl<C: ManagerClient> ProfilePresenter<C> {
     /// Construct a presenter for `uid` backed by `client`.
     pub fn new(client: C, uid: u32) -> Self {
-        Self {
-            client: Arc::new(client),
-            model: PresenterModel::default(),
-            name_index: std::collections::HashMap::new(),
-            uid,
-            pending_task: None,
-            poll_failures: 0,
-            saving_session: None,
-        }
+        Self::from_arc(Arc::new(client), uid)
     }
 
     /// Construct a presenter from an already-shared `Arc<C>`. Tests use this
@@ -79,7 +130,70 @@ impl<C: ManagerClient> ProfilePresenter<C> {
             pending_task: None,
             poll_failures: 0,
             saving_session: None,
+            needs_unlock: false,
         }
+    }
+
+    /// A copy of this presenter's state to run an action on, off the GTK
+    /// thread. See [`PresenterFork`].
+    pub fn fork(&self) -> PresenterFork<C> {
+        PresenterFork {
+            client: Arc::clone(&self.client),
+            model: self.model.clone(),
+            name_index: self.name_index.clone(),
+            uid: self.uid,
+            poll_failures: self.poll_failures,
+            saving_session: self.saving_session.clone(),
+            needs_unlock: self.needs_unlock,
+        }
+    }
+
+    /// Take over the outcome of an action that ran on a fork.
+    pub fn join(&mut self, fork: PresenterFork<C>) {
+        self.client = fork.client;
+        self.model = fork.model;
+        self.name_index = fork.name_index;
+        self.uid = fork.uid;
+        self.poll_failures = fork.poll_failures;
+        self.saving_session = fork.saving_session;
+        self.needs_unlock = fork.needs_unlock;
+    }
+
+    /// Whether the daemon has asked for the unlock again.
+    ///
+    /// True after any call was answered with `Challenge`: the daemon was
+    /// restarted and has forgotten that this connection unlocked it. What
+    /// was asked for was not done, a scan that was running is gone with the
+    /// daemon that ran it, and nothing that changes anything will work until
+    /// the connection has unlocked again. The app shows the locked page;
+    /// [`Self::unlocked`] is called when its button has worked.
+    pub fn needs_unlock(&self) -> bool {
+        self.needs_unlock
+    }
+
+    /// The connection has unlocked again: forget the challenge and what it
+    /// left on the page.
+    pub fn unlocked(&mut self) {
+        self.needs_unlock = false;
+        self.model.error = None;
+    }
+
+    /// The daemon answered `Challenge`. Whatever scan there was belonged to
+    /// the daemon that is gone, so it ends here as well.
+    fn locked_out(&mut self) {
+        self.needs_unlock = true;
+        self.end_scan();
+    }
+
+    /// Forget the scan: no session, nothing of it left to render.
+    fn end_scan(&mut self) {
+        self.model.enrollment_state = EnrollmentState::Setup;
+        self.model.enrollment_session_v3 = None;
+        self.model.enrollment_view_v3 = None;
+        self.model.review_view_v3 = None;
+        self.model.scan_pause = None;
+        self.saving_session = None;
+        self.poll_failures = 0;
     }
 
     /// The uid being managed.
@@ -128,15 +242,22 @@ impl<C: ManagerClient> ProfilePresenter<C> {
         self.model.error = None;
         self.model.is_loading = true;
 
-        match self.client.list_profiles() {
-            Ok(list) => {
-                self.name_index.clear();
-                for row in &list {
-                    self.name_index.insert(row.id.clone(), row.name.clone());
-                }
-                self.model.profiles = list.into_iter().map(ProfileRowView::from_info).collect();
+        if let Err(err) = self.reload_profiles() {
+            self.set_error(&err);
+            // A daemon that is gone is not asked four more things. Each
+            // would be waited for as long as the connection waits for an
+            // answer, with the window's controls off meanwhile.
+            if daemon_is_gone(&err) {
+                self.model.status = None;
+                self.model.is_loading = false;
+                self.model.system = Some(SystemView {
+                    daemon_running: false,
+                    camera: crate::supported_camera_presence(),
+                    models_loaded: false,
+                    protection: ProtectionView::default(),
+                });
+                return &self.model;
             }
-            Err(err) => self.set_error(&err),
         }
 
         // GetStatus determines daemon readiness. We call it once and reuse
@@ -157,6 +278,34 @@ impl<C: ManagerClient> ProfilePresenter<C> {
         self.refresh_pam_services();
         self.refresh_system_status();
         &self.model
+    }
+
+    /// Read the profile list again, and nothing else.
+    fn reload_profiles(&mut self) -> Result<(), ManagerError> {
+        let list = self.client.list_profiles()?;
+        self.name_index.clear();
+        for row in &list {
+            self.name_index.insert(row.id.clone(), row.name.clone());
+        }
+        self.model.profiles = list.into_iter().map(ProfileRowView::from_info).collect();
+        Ok(())
+    }
+
+    /// A change to a profile failed: say why, and show the profiles as they
+    /// are now.
+    ///
+    /// The list on the page is from before the attempt, and the failure may
+    /// be that it was out of date: a profile deleted from a terminal while
+    /// the page was open stayed listed, with a delete button that could only
+    /// fail again. Not `refresh`, which would take the error off the page
+    /// before anybody had read it; and a list that cannot be read now leaves
+    /// the one there is. A daemon that is gone is not asked: it would not
+    /// answer this either, and would be waited for as long again.
+    fn profile_change_failed(&mut self, err: &ManagerError) {
+        self.set_error(err);
+        if !daemon_is_gone(err) {
+            let _ = self.reload_profiles();
+        }
     }
 
     /// Refresh the PAM service inventory and categorize them for the simplified view.
@@ -455,6 +604,7 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 self.model.enrollment_state = EnrollmentState::Capturing;
                 self.model.enrollment_session_v3 = Some(session.0.clone());
                 self.model.review_view_v3 = None;
+                self.model.scan_pause = None;
                 self.model.enrollment_view_v3 = Some(EnrollmentViewV3 {
                     phase: "capturing".into(),
                     quality_percent: 0,
@@ -480,23 +630,73 @@ impl<C: ManagerClient> ProfilePresenter<C> {
     /// daemon is reported while the user is still looking at the screen.
     const MAX_POLL_FAILURES: u8 = 3;
 
+    /// Poll the scan's progress once: ask the daemon, and take in what it
+    /// said. Returns whether the page has to be rendered again.
+    ///
+    /// The synchronous path, for tests. The app asks on a worker thread and
+    /// goes through the same two halves, [`Self::poll_request_v3`] and
+    /// [`Self::apply_poll_v3`].
     pub fn poll_progress_v3(&mut self) -> bool {
-        let Some(ref session) = self.model.enrollment_session_v3 else {
+        let Some(session) = self.model.enrollment_session_v3.clone() else {
             return false;
         };
         if self.model.enrollment_state != EnrollmentState::Capturing {
             return true;
         }
-        match self.client.poll_progress_v3(session) {
+        let result = self.client.poll_progress_v3(&session);
+        self.apply_poll_v3(&session, result)
+    }
+
+    /// What a progress poll needs, to be made off the GTK thread: the session
+    /// to ask about and the client to ask. `None` when no scan is capturing.
+    pub fn poll_request_v3(&self) -> Option<(String, Arc<C>)> {
+        let session = self.model.enrollment_session_v3.clone()?;
+        (self.model.enrollment_state == EnrollmentState::Capturing)
+            .then(|| (session, Arc::clone(&self.client)))
+    }
+
+    /// Take in the answer to a progress poll of `session`. Returns whether
+    /// the page has to be rendered again.
+    ///
+    /// An answer for a scan that is not the one capturing now changes
+    /// nothing: it was asked for before the scan was stopped, cancelled or
+    /// replaced, and arrived after.
+    pub fn apply_poll_v3(
+        &mut self,
+        session: &str,
+        result: Result<Option<EnrollmentProgressV3>, ManagerError>,
+    ) -> bool {
+        if self.model.enrollment_session_v3.as_deref() != Some(session)
+            || self.model.enrollment_state != EnrollmentState::Capturing
+        {
+            return false;
+        }
+        match result {
             Ok(Some(progress)) => {
                 self.poll_failures = 0;
                 self.model.enrollment_view_v3 = Some(EnrollmentViewV3::from_progress(&progress));
+                // The daemon stopped the capture by itself: nobody had asked
+                // about the scan for a few seconds (issue #57). The scan is
+                // stopped, then, and can be resumed or reviewed like one the
+                // person stopped. Copying the word into the view and staying
+                // in `Capturing` left a page with frozen numbers, no preview
+                // and a Stop button.
+                if progress.phase == "stopped" {
+                    self.model.enrollment_state = EnrollmentState::Stopped;
+                    self.model.scan_pause = Some(ScanPause::Unwatched);
+                }
                 true
             }
             // A successful call with nothing new is still a live daemon.
             Ok(None) => {
                 self.poll_failures = 0;
                 false
+            }
+            // Not a call to ride out: the daemon was restarted, and it asks
+            // for the unlock before it says that the session is gone too.
+            Err(ManagerError::Challenge(_)) => {
+                self.locked_out();
+                true
             }
             // A failed poll is not progress. `Err(_) => true` discarded the
             // error and reported "re-render", so the page redrew the last
@@ -517,6 +717,46 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 false
             }
         }
+    }
+
+    /// The camera preview for the scan in progress (issue #47): what the
+    /// camera sees, for the capture page to show. `None` when there is no
+    /// frame to show, which is whenever no scan is capturing.
+    ///
+    /// A fetch that fails is `None` as well, and changes nothing here. The
+    /// progress poll is what notices a daemon that has gone and fails the
+    /// scan; the preview runs five times as often and must not race it to an
+    /// error state.
+    ///
+    /// The frame is returned and not kept: it never becomes part of the
+    /// [`PresenterModel`], which is cloned on every render and serializable.
+    pub fn preview_frame_v3(&self) -> Option<crate::client::PreviewFrame> {
+        let (session, client) = self.preview_request_v3()?;
+        client.preview_frame(&session).ok().flatten()
+    }
+
+    /// What fetching the preview needs, to be done off the GTK thread: the
+    /// session whose picture it is and the client to ask. `None` when no
+    /// scan is capturing.
+    pub fn preview_request_v3(&self) -> Option<(SessionId, Arc<C>)> {
+        let session = self.model.enrollment_session_v3.clone()?;
+        (self.model.enrollment_state == EnrollmentState::Capturing)
+            .then(|| (SessionId(session), Arc::clone(&self.client)))
+    }
+
+    /// The daemon has not answered a progress poll for longer than a healthy
+    /// daemon takes. The scan is failed, with the daemon named as the
+    /// reason, instead of the page showing its last numbers until the
+    /// connection gives up minutes later.
+    pub fn fail_scan_unanswered(&mut self) -> &PresenterModel {
+        if self.model.enrollment_state == EnrollmentState::Capturing {
+            let err = ManagerError::DaemonUnavailable(
+                "the daemon has stopped answering during the scan".into(),
+            );
+            self.model.enrollment_state = EnrollmentState::Error(err.to_string());
+            self.set_error(&err);
+        }
+        &self.model
     }
 
     /// v3: Handle a progress signal from the daemon. Ignores stale signals
@@ -572,6 +812,7 @@ impl<C: ManagerClient> ProfilePresenter<C> {
             Ok(review) => {
                 self.model.review_view_v3 = Some(ReviewViewV3::from_review(&review));
                 self.model.enrollment_state = EnrollmentState::Reviewing;
+                self.model.scan_pause = None;
             }
             Err(err) => {
                 self.model.enrollment_state = EnrollmentState::Error(err.to_string());
@@ -583,6 +824,12 @@ impl<C: ManagerClient> ProfilePresenter<C> {
 
     /// v3: Resume capture from the stopped state. Transitions back to
     /// Capturing.
+    ///
+    /// A stopped scan has given the camera up, so the daemon may find it
+    /// taken (a face login that is under way) and refuse with `CameraBusy`.
+    /// It keeps the session then, stopped and reviewable, and so does this:
+    /// the scan is `Stopped`, the reason is on the page, and the same Resume
+    /// works once the camera is free.
     pub fn resume_enrollment_v3(&mut self) -> &PresenterModel {
         let Some(session) = self.model.enrollment_session_v3.clone() else {
             return &self.model;
@@ -592,13 +839,23 @@ impl<C: ManagerClient> ProfilePresenter<C> {
         {
             return &self.model;
         }
+        // Whatever the last attempt complained of is asked about anew.
+        self.model.error = None;
         match self.client.resume_enrollment_v3(&session) {
             Ok(()) => {
                 self.model.enrollment_state = EnrollmentState::Capturing;
                 self.model.review_view_v3 = None;
+                self.model.scan_pause = None;
                 if let Some(view) = &mut self.model.enrollment_view_v3 {
                     view.phase = "capturing".into();
                 }
+            }
+            // The stopped page, from the Review page as well: that is where
+            // the reason is shown and where Resume is offered again.
+            Err(err @ ManagerError::CameraBusy(_)) => {
+                self.model.enrollment_state = EnrollmentState::Stopped;
+                self.model.review_view_v3 = None;
+                self.set_error(&err);
             }
             Err(err) => {
                 self.model.enrollment_state = EnrollmentState::Error(err.to_string());
@@ -678,10 +935,7 @@ impl<C: ManagerClient> ProfilePresenter<C> {
         }
         match result {
             Ok(profile_id) => {
-                self.model.enrollment_state = EnrollmentState::Setup;
-                self.model.enrollment_session_v3 = None;
-                self.model.enrollment_view_v3 = None;
-                self.model.review_view_v3 = None;
+                self.end_scan();
                 self.model.message = Some(format!("Enrollment complete — profile {profile_id}"));
                 self.refresh();
             }
@@ -700,11 +954,8 @@ impl<C: ManagerClient> ProfilePresenter<C> {
             self.model.enrollment_state = EnrollmentState::Setup;
             return &self.model;
         };
-        let _ = self.client.cancel_enrollment_v3(&session);
-        self.model.enrollment_state = EnrollmentState::Setup;
-        self.model.enrollment_session_v3 = None;
-        self.model.enrollment_view_v3 = None;
-        self.model.review_view_v3 = None;
+        self.cancel_on_the_daemon(&session);
+        self.end_scan();
         self.model.message = Some("Enrollment discarded".into());
         &self.model
     }
@@ -713,24 +964,29 @@ impl<C: ManagerClient> ProfilePresenter<C> {
     /// any enrollment state (including Error).
     pub fn cancel_enrollment_v3(&mut self) -> &PresenterModel {
         if let Some(session) = self.model.enrollment_session_v3.clone() {
-            let _ = self.client.cancel_enrollment_v3(&session);
+            self.cancel_on_the_daemon(&session);
         }
-        self.model.enrollment_state = EnrollmentState::Setup;
-        self.model.enrollment_session_v3 = None;
-        self.model.enrollment_view_v3 = None;
-        self.model.review_view_v3 = None;
+        self.end_scan();
         self.model.error = None;
         &self.model
+    }
+
+    /// Tell the daemon to drop `session`. Whether it did changes nothing
+    /// here: the scan is given up either way, and a daemon that is gone has
+    /// dropped it already. One answer is kept, though: a challenge says the
+    /// daemon was restarted and wants the unlock again, and the next thing
+    /// the person tries would only run into it.
+    fn cancel_on_the_daemon(&mut self, session: &str) {
+        if let Err(ManagerError::Challenge(_)) = self.client.cancel_enrollment_v3(session) {
+            self.needs_unlock = true;
+        }
     }
 
     /// v3: Dismiss the error state and return to Setup so the user can
     /// start again.
     pub fn dismiss_v3_error(&mut self) -> &PresenterModel {
         if matches!(self.model.enrollment_state, EnrollmentState::Error(_)) {
-            self.model.enrollment_state = EnrollmentState::Setup;
-            self.model.enrollment_session_v3 = None;
-            self.model.enrollment_view_v3 = None;
-            self.model.review_view_v3 = None;
+            self.end_scan();
             self.model.error = None;
         }
         &self.model
@@ -894,7 +1150,7 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 self.model.message = Some(format!("Renamed profile to '{new_name}'"));
                 self.refresh();
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.profile_change_failed(&err),
         }
         &self.model
     }
@@ -912,7 +1168,7 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 ));
                 self.refresh();
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.profile_change_failed(&err),
         }
         &self.model
     }
@@ -924,12 +1180,12 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 self.model.message = Some("Profile deleted".into());
                 self.refresh();
             }
-            Err(err) => self.set_error(&err),
+            Err(err) => self.profile_change_failed(&err),
         }
         &self.model
     }
 
-    /// v2: Toggle a PAM service. Requires polkit `org.namtor.configure-pam`.
+    /// v2: Toggle a PAM service. The app must have unlocked the manager.
     ///
     /// This is the raw apply — it bypasses the high-impact confirmation
     /// staging. The view should call [`Self::request_pam_toggle`] instead,
@@ -980,8 +1236,12 @@ impl<C: ManagerClient> ProfilePresenter<C> {
                 // Re-read the service list so the switch snaps back to what is
                 // actually configured. `refresh_pam_services`, not `refresh`:
                 // the latter opens with `self.model.error = None` and would
-                // erase the error we just recorded.
-                self.refresh_pam_services();
+                // erase the error we just recorded. Not from a daemon that is
+                // gone: the list there is stays, and the switch goes back to
+                // it.
+                if !daemon_is_gone(&err) {
+                    self.refresh_pam_services();
+                }
             }
         }
         &self.model
@@ -1081,12 +1341,16 @@ impl<C: ManagerClient> ProfilePresenter<C> {
     }
 
     fn set_error(&mut self, err: &ManagerError) {
+        if matches!(err, ManagerError::Challenge(_)) {
+            self.locked_out();
+        }
         let recovery = RecoveryHint::for_error(err);
         let title = match err {
             ManagerError::DaemonUnavailable(_) => "Daemon unavailable".into(),
             ManagerError::ServiceNotRegistered => "Service not registered".into(),
             ManagerError::Denied(_) => "Authentication denied".into(),
             ManagerError::Challenge(_) => "Authentication required".into(),
+            ManagerError::UnlockUnavailable(_) => "Authentication unavailable".into(),
             ManagerError::NotFound(_) => "Not found".into(),
             ManagerError::Exists(_) => "Already exists".into(),
             ManagerError::SessionNotFound(_) => "Session not found".into(),
@@ -1153,6 +1417,21 @@ impl<C: ManagerClient + Send + Sync + 'static> ProfilePresenter<C> {
         self.pending_task = None;
         self.model.is_loading = false;
     }
+}
+
+/// Whether an error says that the daemon is not there to be asked: it did
+/// not answer, went away, or was never started. An answer from the daemon,
+/// however unwelcome, is not that.
+///
+/// What follows such an error must not be another question to the same
+/// daemon: since the connection gives up on a call after
+/// [`namtor_client::dbus_client::METHOD_TIMEOUT`], each one costs that long
+/// again.
+fn daemon_is_gone(err: &ManagerError) -> bool {
+    matches!(
+        err,
+        ManagerError::DaemonUnavailable(_) | ManagerError::ServiceNotRegistered
+    )
 }
 
 /// Convenience: run a presenter action and return the resulting model clone.

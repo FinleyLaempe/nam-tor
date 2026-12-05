@@ -7,10 +7,18 @@
 //! JSON and walks every field name recursively. If any forbidden substring
 //! appears, the test fails and names the leaking field. This is the CI
 //! enforcement of spec §9.2 ("no biometric data in the UI").
+//!
+//! Two types are outside the scan, and are the two exceptions to the rule it
+//! enforces: [`PreviewFrame`] (issue #47), the small picture the person
+//! enrolling is shown so that they can centre their face, and
+//! [`RecognitionReport`] (issue #51), which tells an unlocked caller how
+//! similar their own face was in a test they asked for. Both are pinned at
+//! the end of this file instead of being let through the scan.
 
 use namtor_client::{
-    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, PamServiceCompatibility,
-    PamServiceInfo, ProfileInfo, ProtectionKeyKind, ProtectionStatus, QualityLabel, ReviewOutcome,
+    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, LivenessCheck,
+    PamServiceCompatibility, PamServiceInfo, PreviewFrame, ProfileInfo, ProtectionKeyKind,
+    ProtectionStatus, QualityLabel, RecognitionReport, RecognitionVerdict, ReviewOutcome,
     StatusReport,
 };
 use serde::Serialize;
@@ -209,4 +217,102 @@ fn scan_flags_a_known_bad_struct() {
     assert!(hits.contains(&"embedding".into()), "embedding flagged");
     assert!(hits.contains(&"raw_frame".into()), "raw_frame flagged");
     assert!(hits.contains(&"match_score".into()), "match_score flagged");
+}
+
+// ---------------------------------------------------------------------------
+// The one exception: the enrollment preview (issue #47)
+// ---------------------------------------------------------------------------
+//
+// `PreviewFrame` carries pixels, which is what `FORBIDDEN` exists to keep out
+// of this crate's types. The owner decided that the person enrolling may see
+// what the camera sees, on these terms: only the connection that started the
+// session is answered; the picture is fetched, never broadcast; it is grey,
+// at most 320 samples on a side, and held by the daemon only while the
+// session captures; nothing of it is written to disk or to a log.
+//
+// The list above is not relaxed for it. Instead the type is kept out of
+// everything the scan covers, and the two checks below hold it there.
+
+/// `PreviewFrame` must not implement `Serialize`.
+///
+/// Every other type in this file derives it, which is how a field ends up in
+/// a view model, a settings file or a JSON log line, and how the scan gets to
+/// see it. A picture that cannot be serialized cannot be embedded in any of
+/// them. If this stops compiling ("type annotations needed"), somebody has
+/// derived `Serialize` for it: take the derive out again rather than this
+/// check.
+const _: fn() = || {
+    trait AmbiguousIfSerialize<A> {
+        fn probe() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
+    struct IsSerialize;
+    impl<T: ?Sized + Serialize> AmbiguousIfSerialize<IsSerialize> for T {}
+    let _ = <PreviewFrame as AmbiguousIfSerialize<_>>::probe;
+};
+
+/// Nor may it print itself: `{:?}` of a frame is its size, so a frame that
+/// ends up in a log line or a panic message takes no picture with it.
+#[test]
+fn a_preview_frame_does_not_print_its_picture() {
+    let frame = PreviewFrame {
+        width: 2,
+        height: 2,
+        pixels: vec![201, 202, 203, 204],
+    };
+    let printed = format!("{frame:?}");
+    assert!(printed.contains("width: 2"), "{printed}");
+    for sample in ["201", "202", "203", "204"] {
+        assert!(!printed.contains(sample), "{printed}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The other exception: the recognition test (issue #51)
+// ---------------------------------------------------------------------------
+//
+// `RecognitionReport` carries a similarity and the line a login accepts from,
+// which is what "score" and "threshold" in `FORBIDDEN` exist to keep out of
+// this crate's types. The owner decided that somebody who has unlocked the
+// manager may see how well recognition works for them, on these terms: the
+// daemon answers an unlocked connection, about its own user, in a method
+// reply; the numbers are whole percentages; of the liveness check only
+// passed or failed is said; the test is no authentication and counts for
+// nothing.
+//
+// The list above is not relaxed for it, and the fields are not named so as
+// to slip past it. The type is kept out of everything the scan covers, and
+// the two checks below hold it there.
+
+/// `RecognitionReport` must not implement `Serialize`, for the reason
+/// `PreviewFrame` must not: that is how a value ends up in a view model, a
+/// settings file or a JSON log line. If this stops compiling ("type
+/// annotations needed"), somebody has derived `Serialize` for it: take the
+/// derive out again rather than this check.
+const _: fn() = || {
+    trait AmbiguousIfSerialize<A> {
+        fn probe() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSerialize<()> for T {}
+    struct IsSerialize;
+    impl<T: ?Sized + Serialize> AmbiguousIfSerialize<IsSerialize> for T {}
+    let _ = <RecognitionReport as AmbiguousIfSerialize<_>>::probe;
+};
+
+/// Nor may it print its numbers: `{:?}` of a report is its verdict, so a
+/// report that ends up in a log line or a panic message takes no similarity
+/// with it.
+#[test]
+fn a_recognition_report_does_not_print_its_numbers() {
+    let report = RecognitionReport {
+        verdict: RecognitionVerdict::NoMatch,
+        similarity_percent: 27,
+        accept_from_percent: 36,
+        liveness: LivenessCheck::Passed,
+    };
+    let printed = format!("{report:?}");
+    assert!(printed.contains("NoMatch"), "{printed}");
+    for number in ["27", "36"] {
+        assert!(!printed.contains(number), "{printed}");
+    }
 }

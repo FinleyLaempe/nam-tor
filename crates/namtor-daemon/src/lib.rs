@@ -12,18 +12,22 @@ pub mod backoff;
 pub mod daemon;
 pub mod dbus;
 pub mod dispatch;
-/// Emitter duty-cycle state machine (issue #30).
+/// Emitter on/off state machine (issues #30, #46).
 pub mod emitter_cycle;
 pub mod fusion;
 pub mod licence;
 pub mod lifecycle;
 pub mod listener;
 pub mod live_capture;
+#[cfg(test)]
+pub(crate) mod log_capture;
 pub mod manager;
 pub mod models;
 pub mod nonce;
 pub mod policy;
 pub mod presence;
+/// The settings app's recognition test (issue #51).
+pub mod recognition_test;
 pub mod startup;
 pub mod supervisor;
 pub mod verify;

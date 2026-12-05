@@ -24,7 +24,9 @@ pub enum ProtoError {
     Io(#[from] std::io::Error),
     #[error("truncated stream: header announced {announced} bytes")]
     Truncated { announced: u32 },
-    #[error("payload too large: {0} bytes (limit {MAX_PAYLOAD})")]
+    // The limit is not named: it is the reader's, and may be below
+    // `MAX_PAYLOAD` (see `decode_bounded`).
+    #[error("payload too large: {0} bytes")]
     Oversized(u32),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
@@ -48,10 +50,24 @@ pub fn encode<T: Serialize>(msg: &T, w: &mut impl Write) -> Result<(), ProtoErro
 /// reported as [`ProtoError::Io`] of kind `UnexpectedEof`; callers that treat
 /// EOF as end-of-stream should match on the io kind before propagating.
 pub fn decode(r: &mut impl Read) -> Result<serde_json::Value, ProtoError> {
+    decode_bounded(r, MAX_PAYLOAD)
+}
+
+/// As [`decode`], for a reader whose messages are known to be small: a
+/// header that announces more than `max_payload` bytes is refused before
+/// anything is allocated or read for it.
+///
+/// [`MAX_PAYLOAD`] is sized for the largest message either seam carries. A
+/// peer that is not trusted to that extent is held to what its own messages
+/// need; `max_payload` above [`MAX_PAYLOAD`] is [`MAX_PAYLOAD`].
+pub fn decode_bounded(
+    r: &mut impl Read,
+    max_payload: u32,
+) -> Result<serde_json::Value, ProtoError> {
     let mut header = [0u8; HEADER_LEN];
     read_exact_or_eof(r, &mut header)?;
     let announced = u32::from_be_bytes(header);
-    if announced > MAX_PAYLOAD {
+    if announced > max_payload.min(MAX_PAYLOAD) {
         return Err(ProtoError::Oversized(announced));
     }
     let mut buf = vec![0u8; announced as usize];
@@ -165,6 +181,51 @@ mod tests {
         let v2 = decode(&mut cursor).unwrap();
         assert_eq!(serde_json::from_value::<Demo>(v1).unwrap(), m1);
         assert_eq!(serde_json::from_value::<Demo>(v2).unwrap(), m2);
+    }
+
+    /// A caller that knows its messages are small is not made to allocate
+    /// what the largest message of the other seam may need.
+    #[test]
+    fn a_callers_own_limit_is_enforced_at_the_header() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&1025u32.to_be_bytes());
+        let mut cursor = std::io::Cursor::new(&buf);
+        let err = decode_bounded(&mut cursor, 1024).unwrap_err();
+        assert!(matches!(err, ProtoError::Oversized(1025)), "got {err:?}");
+
+        // At the limit the header is accepted, and the missing body is what
+        // is reported.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&1024u32.to_be_bytes());
+        let mut cursor = std::io::Cursor::new(&buf);
+        let err = decode_bounded(&mut cursor, 1024).unwrap_err();
+        assert!(
+            matches!(err, ProtoError::Truncated { announced: 1024 }),
+            "got {err:?}"
+        );
+    }
+
+    /// The caller's limit narrows the wire's; it cannot widen it.
+    #[test]
+    fn a_callers_limit_cannot_exceed_the_wire_limit() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(MAX_PAYLOAD + 1).to_be_bytes());
+        let mut cursor = std::io::Cursor::new(&buf);
+        let err = decode_bounded(&mut cursor, u32::MAX).unwrap_err();
+        assert!(matches!(err, ProtoError::Oversized(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn a_message_inside_the_callers_limit_decodes() {
+        let msg = Demo {
+            a: 7,
+            b: "hi".into(),
+        };
+        let mut buf = Vec::new();
+        encode(&msg, &mut buf).unwrap();
+        let mut cursor = std::io::Cursor::new(&buf);
+        let v = decode_bounded(&mut cursor, 1024).unwrap();
+        assert_eq!(serde_json::from_value::<Demo>(v).unwrap(), msg);
     }
 
     /// A header announcing exactly MAX_PAYLOAD bytes with no payload following

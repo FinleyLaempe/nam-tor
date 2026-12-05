@@ -700,7 +700,7 @@ fn measure_teardown(
     armed: &mut hw_emitter::ArmedEmitter<'_>,
 ) -> Result<TeardownSample, String> {
     // The armed window is bounded by the device's own `[emitter.lifecycle]
-    // max_on_ms`, exactly as the enrollment test bounds its pump loop.
+    // idle_off_ms`, exactly as the enrollment test bounds its pump loop.
     let mut watchdog = hw_emitter::watchdog_for(cfg, clock);
     watchdog.arm();
 
@@ -880,7 +880,7 @@ fn measure_teardown(
 ///
 /// Identical to the enrollment test above: `force_off_before_anything` before
 /// any write (inside [`hw_emitter::ArmedEmitter::arm`]), the armed window
-/// bounded by the device's `[emitter.lifecycle] max_on_ms` watchdog, and
+/// bounded by the harness watchdog (`[emitter.lifecycle] idle_off_ms`), and
 /// `payload_off` restored on every exit path including panic, by the guard's
 /// `Drop`. The emitter post-conditions are asserted **before** any timing
 /// assertion, so a blown budget can never short-circuit the proof that the LED
@@ -1691,7 +1691,7 @@ fn assert_emitter_restored(cfg: &EmitterCfg) {
 /// # The emitter watchdog truncates some deadlines — read this
 ///
 /// The daemon gives each attempt 5 s (`VERIFY_TIMEOUT` in `dispatch.rs`). The
-/// reference device's `[emitter.lifecycle] max_on_ms` is 2000 ms, and safety
+/// reference device's `[emitter.lifecycle] idle_off_ms` is 2000 ms, and safety
 /// comes first: no attempt is started unless its deadline fits in what is left
 /// of the armed window. Attempts that fit the full 5 s get it; the rest are
 /// handed the shorter deadline and are **flagged**. A flagged sample that ran

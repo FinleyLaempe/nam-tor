@@ -17,8 +17,9 @@
 //! caches the latest signal emission per session.
 
 use crate::types::{
-    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, ManagerResult, PamServiceInfo,
-    ProfileId, ProfileInfo, ProtectionStatus, ReviewOutcome, SessionId, StatusReport,
+    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, ManagerError, ManagerResult,
+    PamServiceInfo, PreviewFrame, ProfileId, ProfileInfo, ProtectionStatus, RecognitionReport,
+    ReviewOutcome, SessionId, StatusReport,
 };
 
 /// Trait every manager backend implements. The GNOME presenter depends only
@@ -74,7 +75,7 @@ pub trait ManagerClient {
     fn list_pam_services(&self) -> ManagerResult<Vec<PamServiceInfo>>;
 
     /// `SetPamServiceEnabled(service_id, enabled) → success`. Toggle namtor
-    /// for a PAM service. Requires polkit `org.namtor.configure-pam`.
+    /// for a PAM service. The caller must have unlocked the manager.
     fn set_pam_service_enabled(&self, service_id: &str, enabled: bool) -> ManagerResult<bool>;
 
     /// `GetProtectionStatus` → `(sbs)`. Template storage protection status.
@@ -113,4 +114,38 @@ pub trait ManagerClient {
     /// v3: `NegotiateVersion(version) → agreed_version`. Handshake for the
     /// v3 interface.
     fn negotiate_v3(&self, version: u32) -> ManagerResult<u32>;
+
+    // Preview — org.namtor.Preview1
+
+    /// `GetFrame(session) → (width, height, pixels)`: what the camera sees,
+    /// for the person enrolling to centre their face by (issue #47).
+    /// `Ok(None)` while the daemon has no frame for the session. The daemon
+    /// answers only the connection that started the session; anybody else
+    /// gets [`ManagerError::Denied`](crate::types::ManagerError::Denied).
+    ///
+    /// The default is a backend with no camera to show.
+    fn preview_frame(&self, _session: &SessionId) -> ManagerResult<Option<PreviewFrame>> {
+        Ok(None)
+    }
+
+    // Recognition test — org.namtor.Test1
+
+    /// `Recognize(uid) → (verdict, similarity, accept_from, liveness)`: scan
+    /// the face in front of the camera once, compare it with `uid`'s
+    /// profiles, and say how similar it was (issue #51).
+    ///
+    /// Blocks for as long as one verification takes, a few seconds at most:
+    /// call it off the UI thread. It is not an authentication and unlocks
+    /// nothing. The daemon answers only a connection that has unlocked the
+    /// manager, and only about its own user (root: any);
+    /// [`ManagerError::Challenge`] and [`ManagerError::Denied`] otherwise.
+    /// [`ManagerError::CameraBusy`] when an enrollment, an authentication or
+    /// another program has the camera: the daemon does not wait for it.
+    ///
+    /// The default is a backend that cannot run one.
+    fn test_recognition(&self, _uid: u32) -> ManagerResult<RecognitionReport> {
+        Err(ManagerError::State(
+            "the recognition test is not available".into(),
+        ))
+    }
 }

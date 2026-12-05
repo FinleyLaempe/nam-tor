@@ -17,10 +17,10 @@ use std::sync::Mutex;
 
 use crate::client::ManagerClient;
 use crate::types::{
-    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, Guidance, ManagerError,
-    ManagerResult, PamServiceCompatibility, PamServiceInfo, ProfileId, ProfileInfo,
-    ProtectionKeyKind, ProtectionStatus, QualityLabel, ReviewOutcome, SessionId, StatusReport,
-    API_VERSION_V3,
+    EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, Guidance, LivenessCheck,
+    ManagerError, ManagerResult, PamServiceCompatibility, PamServiceInfo, PreviewFrame, ProfileId,
+    ProfileInfo, ProtectionKeyKind, ProtectionStatus, QualityLabel, RecognitionReport,
+    RecognitionVerdict, ReviewOutcome, SessionId, StatusReport, API_VERSION_V3,
 };
 
 /// Behavioural mode the fake honours until reset. Tests prime this before
@@ -39,6 +39,11 @@ pub enum Mode {
     /// `org.namtor.Error.CameraBusy` on every mutating call: a camera is
     /// present but another program holds it.
     CameraBusy(String),
+    /// `org.namtor.Error.Challenge` on every call that needs the manager
+    /// unlocked: what a caller that has not unlocked gets, and what a window
+    /// that had unlocked gets after the daemon was restarted. Reading the
+    /// lists still works.
+    Locked(String),
 }
 
 #[derive(Debug, Clone)]
@@ -108,6 +113,13 @@ pub struct FakeManagerClient {
     /// it, showing the authoritative state re-enters the handler and issues a
     /// second toggle, with a second polkit prompt.
     pam_toggle_calls: AtomicU64,
+    /// What the next recognition test finds for a user who has a profile.
+    recognition_result: Mutex<ManagerResult<RecognitionReport>>,
+    /// How long a recognition test takes, to stand in for the seconds a real
+    /// one spends looking at the camera.
+    recognition_delay_ms: AtomicU64,
+    /// How many recognition tests have been asked for.
+    recognition_calls: AtomicU64,
     seq: AtomicU64,
     clock: AtomicU64,
 }
@@ -201,6 +213,9 @@ impl FakeManagerClient {
             v3_progress: Mutex::new(HashMap::new()),
             pam_toggle_delay_ms: AtomicU64::new(0),
             pam_toggle_calls: AtomicU64::new(0),
+            recognition_result: Mutex::new(Ok(Self::recognised())),
+            recognition_delay_ms: AtomicU64::new(0),
+            recognition_calls: AtomicU64::new(0),
             seq: AtomicU64::new(1),
             clock: AtomicU64::new(1_700_000_000),
         }
@@ -256,6 +271,17 @@ impl FakeManagerClient {
 
     fn tick(&self) -> u64 {
         self.clock.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// The picture the fake shows for a capturing v3 session: 4x2, bright on
+    /// the left and dark on the right, so that a test can tell which way
+    /// round it ended up on screen.
+    pub fn synthetic_preview() -> PreviewFrame {
+        PreviewFrame {
+            width: 4,
+            height: 2,
+            pixels: vec![240, 160, 80, 0, 240, 160, 80, 0],
+        }
     }
 
     /// Test helper: did the last `commit_profile` produce a stored profile?
@@ -314,6 +340,36 @@ impl FakeManagerClient {
             .store(delay_ms, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// What the fake's recognition test finds unless told otherwise: the
+    /// face is recognised, comfortably.
+    pub fn recognised() -> RecognitionReport {
+        RecognitionReport {
+            verdict: RecognitionVerdict::Match,
+            similarity_percent: 71,
+            accept_from_percent: 36,
+            liveness: LivenessCheck::Passed,
+        }
+    }
+
+    /// Test helper: what the next recognition tests find, for a user who has
+    /// a profile. A user with none is told so whatever is set here.
+    pub fn set_recognition_result(&self, result: ManagerResult<RecognitionReport>) {
+        *self
+            .recognition_result
+            .lock()
+            .expect("recognition result poisoned") = result;
+    }
+
+    /// Test helper: make a recognition test take this long. Default is 0.
+    pub fn set_recognition_delay_ms(&self, delay_ms: u64) {
+        self.recognition_delay_ms.store(delay_ms, Ordering::Relaxed);
+    }
+
+    /// Test helper: how many recognition tests have been asked for.
+    pub fn recognition_calls(&self) -> u64 {
+        self.recognition_calls.load(Ordering::Relaxed)
+    }
+
     /// Test helper: what phase is the v3 session in?
     pub fn v3_session_phase(&self, session: &str) -> Option<String> {
         let sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
@@ -328,11 +384,24 @@ impl FakeManagerClient {
             .map(String::from)
     }
 
+    /// Test helper: stop the capture of a v3 session as the daemon stops one
+    /// nobody has asked about for a while (issue #57). Its owner finds out
+    /// at the next `poll_progress_v3`, which says `stopped`.
+    pub fn stop_unwatched(&self, session: &str) {
+        let mut sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
+        if let Some(row) = sessions.get_mut(session) {
+            if row.phase == V3Phase::Capturing {
+                row.phase = V3Phase::Stopped;
+            }
+        }
+    }
+
     fn check_mut(&self) -> ManagerResult<()> {
         match self.mode() {
             Mode::DaemonDown(msg) => Err(ManagerError::DaemonUnavailable(msg)),
             Mode::PolkitDenied(msg) => Err(ManagerError::Denied(msg)),
             Mode::CameraBusy(msg) => Err(ManagerError::CameraBusy(msg)),
+            Mode::Locked(msg) => Err(ManagerError::Challenge(msg)),
             Mode::Normal | Mode::LowDiversity => Ok(()),
         }
     }
@@ -340,9 +409,22 @@ impl FakeManagerClient {
     fn check_read(&self) -> ManagerResult<()> {
         match self.mode() {
             Mode::DaemonDown(msg) => Err(ManagerError::DaemonUnavailable(msg)),
-            Mode::Normal | Mode::PolkitDenied(_) | Mode::LowDiversity | Mode::CameraBusy(_) => {
-                Ok(())
-            }
+            Mode::Normal
+            | Mode::PolkitDenied(_)
+            | Mode::LowDiversity
+            | Mode::CameraBusy(_)
+            | Mode::Locked(_) => Ok(()),
+        }
+    }
+
+    /// For the steps of a session that change nothing by themselves (poll,
+    /// preview, review, cancel). The daemon asks for the unlock before it
+    /// says anything about a session, so a locked caller is challenged here
+    /// as well.
+    fn check_session(&self) -> ManagerResult<()> {
+        match self.mode() {
+            Mode::Locked(msg) => Err(ManagerError::Challenge(msg)),
+            _ => self.check_read(),
         }
     }
 }
@@ -715,18 +797,23 @@ impl ManagerClient for FakeManagerClient {
         let row = sessions
             .get_mut(session)
             .ok_or_else(|| ManagerError::SessionNotFound(session.to_string()))?;
-        if row.phase != V3Phase::Stopped {
-            return Err(ManagerError::State(format!(
+        match row.phase {
+            V3Phase::Stopped => {
+                row.phase = V3Phase::Capturing;
+                row.guidance = Guidance::Capturing;
+                Ok(())
+            }
+            // Resuming a scan that is capturing is not an error, as with the
+            // daemon.
+            V3Phase::Capturing => Ok(()),
+            V3Phase::Committed | V3Phase::Cancelled => Err(ManagerError::State(format!(
                 "session {session} not in stopped phase"
-            )));
+            ))),
         }
-        row.phase = V3Phase::Capturing;
-        row.guidance = Guidance::Capturing;
-        Ok(())
     }
 
     fn review_enrollment_v3(&self, session: &str) -> ManagerResult<EnrollmentReviewV3> {
-        self.check_read()?;
+        self.check_session()?;
         let sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
         let row = sessions
             .get(session)
@@ -792,7 +879,7 @@ impl ManagerClient for FakeManagerClient {
     }
 
     fn cancel_enrollment_v3(&self, session: &str) -> ManagerResult<()> {
-        self.check_read()?;
+        self.check_session()?;
         let mut sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
         let row = sessions
             .get_mut(session)
@@ -801,8 +888,31 @@ impl ManagerClient for FakeManagerClient {
         Ok(())
     }
 
+    /// A stopped session says so at every poll, with its last numbers,
+    /// whoever stopped it (issue #57). A capturing one has whatever was
+    /// emitted since the last poll.
     fn poll_progress_v3(&self, session: &str) -> ManagerResult<Option<EnrollmentProgressV3>> {
-        self.check_read()?;
+        self.check_session()?;
+        let stopped = {
+            let sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
+            sessions
+                .get(session)
+                .filter(|row| row.phase == V3Phase::Stopped)
+                .cloned()
+        };
+        if let Some(row) = stopped {
+            return Ok(Some(EnrollmentProgressV3 {
+                session: session.to_string(),
+                phase: "stopped".into(),
+                quality_percent: row.quality_percent,
+                diversity_percent: row.diversity_percent,
+                frames_seen: row.frames_seen,
+                frames_accepted: row.frames_accepted,
+                frames_rejected: row.frames_rejected,
+                quality_bucket: 1,
+                guidance: row.guidance.as_str().into(),
+            }));
+        }
         Ok(self
             .v3_progress
             .lock()
@@ -819,5 +929,46 @@ impl ManagerClient for FakeManagerClient {
                 "client requested v{version}, supported is v3"
             )))
         }
+    }
+
+    // Preview — org.namtor.Preview1
+
+    /// A v3 session that is capturing has [`Self::synthetic_preview`] to
+    /// show; one that is stopped, committed or cancelled has nothing, as with
+    /// the daemon.
+    fn preview_frame(&self, session: &SessionId) -> ManagerResult<Option<PreviewFrame>> {
+        self.check_session()?;
+        let sessions = self.v3_sessions.lock().expect("v3 sessions poisoned");
+        let row = sessions
+            .get(&session.0)
+            .ok_or_else(|| ManagerError::SessionNotFound(session.0.clone()))?;
+        Ok((row.phase == V3Phase::Capturing).then(Self::synthetic_preview))
+    }
+
+    // Recognition test — org.namtor.Test1
+
+    /// Answers [`Self::set_recognition_result`] (by default
+    /// [`Self::recognised`]) after [`Self::set_recognition_delay_ms`], or
+    /// "no profile" when nothing is enrolled, as the daemon would. The uid is
+    /// not checked: whose test it may be is the daemon's rule.
+    fn test_recognition(&self, _uid: u32) -> ManagerResult<RecognitionReport> {
+        self.recognition_calls.fetch_add(1, Ordering::Relaxed);
+        self.check_mut()?;
+        let delay = self.recognition_delay_ms.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+        if self.profiles.lock().expect("profiles poisoned").is_empty() {
+            return Ok(RecognitionReport {
+                verdict: RecognitionVerdict::NoProfile,
+                similarity_percent: 0,
+                accept_from_percent: Self::recognised().accept_from_percent,
+                liveness: LivenessCheck::NotChecked,
+            });
+        }
+        self.recognition_result
+            .lock()
+            .expect("recognition result poisoned")
+            .clone()
     }
 }

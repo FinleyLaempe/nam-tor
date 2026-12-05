@@ -279,6 +279,7 @@ const ACTIONABLE_WIDGETS: &[(&str, &str, &str)] = &[
     ("scan_feedback.rs", "seen count", "Views seen"),
     ("scan_feedback.rs", "rejected count", "Rejected views"),
     ("profile_list.rs", "toggle (Switch)", "Enable profile"),
+    ("recognition_test.rs", "test_btn", "Test recognition"),
     (
         "pam_services.rs",
         "toggle (Switch)",
@@ -1004,5 +1005,46 @@ fn app_controller_drives_new_shell_api() {
             controller.borrow().has_presenter_for_test(),
             "controller must have a presenter that drives the shell"
         );
+    });
+}
+
+/// Issue #43: a refused unlock is not an unreachable daemon. The page says
+/// what is missing and offers the one thing that helps.
+#[test]
+fn a_locked_app_says_so_and_offers_to_unlock() {
+    use gtk4::prelude::*;
+
+    common::run_gtk_test(|| {
+        let app = libadwaita::Application::builder()
+            .application_id("org.namtor.test.shell.locked")
+            .build();
+        let _guard = app.hold();
+
+        let mut shell = namtor_ui::shell::Shell::new(&app);
+        shell.show_locked(|| {});
+
+        for (dest, page) in [
+            ("profiles", shell.profiles_page()),
+            ("authentication", shell.auth_page()),
+            ("system", shell.system_page()),
+        ] {
+            let texts = common::collect_widget_text(page.upcast_ref::<gtk4::Widget>());
+            assert!(
+                texts.iter().any(|t| t.contains("Locked")),
+                "{dest} page must say it is locked: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("administrator")),
+                "{dest} page must say whose password is asked for: {texts:?}"
+            );
+            assert!(
+                texts.iter().any(|t| t.contains("Unlock")),
+                "{dest} page must offer to unlock: {texts:?}"
+            );
+            assert!(
+                !texts.iter().any(|t| t.contains("Cannot reach")),
+                "{dest} page must not claim the daemon is unreachable: {texts:?}"
+            );
+        }
     });
 }

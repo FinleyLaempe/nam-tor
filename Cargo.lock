@@ -134,9 +134,9 @@ dependencies = [
 
 [[package]]
 name = "async-executor"
-version = "1.14.0"
+version = "1.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c96bf972d85afc50bf5ab8fe2d54d1586b4e0b46c97c50a0c9e71e2f7bcd812a"
+checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
 dependencies = [
  "async-task",
  "concurrent-queue",
@@ -375,9 +375,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
-version = "0.10.1"
+version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d524456ba66e72eb8b115ff89e01e497f8e6d11d78b70b1aa13c0fbd97540a81"
+checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -619,7 +619,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -666,9 +666,9 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "namtor"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-camera",
  "namtor-capture",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-camera"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-capture",
  "namtor-hwdb",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-capture"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "nix",
  "serde",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-cli"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "clap",
  "namtor-camera",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-client"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-proto",
  "serde",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-collect"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-capture",
  "namtor-pad",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-daemon"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "libc",
  "namtor-camera",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-eval"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-hwdb"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-uvc",
  "serde",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-layout"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -1682,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pad"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pam"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "libc",
  "namtor-daemon",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pam-config"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-probe"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "clap",
  "namtor-capture",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-proto"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-capture",
  "serde",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-recog"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-capture",
  "namtor-proto",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-store"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-ui"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "gettext",
  "gio",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-uvc"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "namtor-capture",
  "nix",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-worker"
-version = "0.3.9"
+version = "0.4.0"
 dependencies = [
  "landlock",
  "libc",
@@ -1985,9 +1985,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -2136,7 +2136,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2304,15 +2304,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.4"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags",
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2621,7 +2621,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2680,9 +2680,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokio"
-version = "1.53.1"
+version = "1.53.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+checksum = "ce3335fa71841cda333a58d7615b03901380ecf09d59b3296d21f8bbac0dde4e"
 dependencies = [
  "bytes",
  "libc",
@@ -2988,9 +2988,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

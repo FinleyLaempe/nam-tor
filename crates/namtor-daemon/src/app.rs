@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::acl::resolve_namtor_auth_gid;
+use crate::acl::{resolve_namtor_auth_gid, SocketAcl};
 use crate::backoff::{BackoffConfig, BackoffStore};
 use crate::daemon::Daemon;
 use crate::dbus::{ManagerService, SystemPolkit};
@@ -35,6 +35,7 @@ use crate::manager::store::{ProfileStore, TemplateProfileStore};
 use crate::models::{
     hex, resolve_required_specs, ManifestGate, ModelFetcher, ModelManifest, NoFetch,
 };
+use crate::recognition_test::RecognitionTester;
 use crate::startup;
 use crate::supervisor::ChildSupervisor;
 use crate::verify::VerifyEngine;
@@ -92,7 +93,8 @@ fn init_tracing() {
 /// polls with a short timeout and returns `Ok(None)` when it expires or a
 /// signal interrupts it, so the accept loop regains control and observes the
 /// flag. (`accept()` on a blocking listener retries `EINTR` internally and
-/// would never hand control back.)
+/// would never hand control back.) A connection that is being served waits
+/// for its next request the same way, and looks at the flag itself.
 fn install_signal_handlers() {
     use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 
@@ -303,10 +305,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .with_terminator(worker_terminator),
     );
 
-    let auth_gid = resolve_namtor_auth_gid().unwrap_or_else(|_| {
-        tracing::warn!("namtor-auth group not found — allowing all connections");
-        0
-    });
+    let acl = socket_acl(resolve_namtor_auth_gid());
 
     // Enrollment gets its own camera factory: the auth path's factory was
     // moved into `Daemon` above, and holding one source open across both
@@ -327,13 +326,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ))
     };
 
-    let bus_service = start_manager_bus(&store_dir, &key_path, enroll_sources);
+    let bus_service = start_manager_bus(
+        &store_dir,
+        &key_path,
+        enroll_sources,
+        recognition_tester(&dispatcher),
+    );
 
-    let _disconnect_monitor = bus_service.as_ref().and_then(|(bus, svc, svc3)| {
+    // The monitor is what ends the enrollment of a client that has left the
+    // bus. Without it the bus service starts none (issue #57): everything
+    // else it offers still works, and a scan cannot be left running with
+    // nobody there to end it.
+    let disconnect_monitor = bus_service.as_ref().and_then(|(bus, svc, svc3)| {
         match bus.monitor_disconnects(svc.clone(), svc3.clone()) {
             Ok(handle) => Some(handle),
             Err(e) => {
-                tracing::warn!(error = %e, "disconnect monitor not started");
+                tracing::error!(
+                    error = %e,
+                    "disconnect monitor not started: enrollment over D-Bus is refused \
+                     until the daemon is restarted"
+                );
                 None
             }
         }
@@ -417,22 +429,68 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let started = if listen_count.is_some() {
         tracing::info!(fd = 3, "adopting socket-activation listener");
-        adopt_listener(3, socket_path, auth_gid, &dispatcher)?
+        adopt_listener(3, socket_path, acl, &dispatcher)?
     } else {
-        bind_listener(&socket_path, auth_gid, &dispatcher)?
+        bind_listener(&socket_path, acl, &dispatcher)?
     };
 
     let listener = started.listener;
 
     install_signal_handlers();
 
-    serve_until_shutdown(listener, &dispatcher);
+    serve_until_shutdown(listener, &dispatcher, &SHUTDOWN);
 
-    if let Some((bus, _svc, _svc3)) = bus_service {
-        bus.shutdown();
+    if let Some((bus, svc, svc3)) = bus_service {
+        stop_manager_bus(bus, &svc, &svc3, disconnect_monitor);
     }
 
     Ok(())
+}
+
+/// How long shutdown waits for the disconnect monitor's thread once the bus
+/// connection is closed.
+const MONITOR_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Take the manager off the bus.
+///
+/// What its clients left running is ended first, here and not by whichever
+/// thread notices the connection closing: an enrollment that is capturing
+/// holds the camera and keeps the emitter on, and when `run` returns the
+/// process exits without unwinding any other thread, so nothing a worker
+/// owns is dropped. Until this, nothing ended a scan when the daemon
+/// stopped.
+fn stop_manager_bus(
+    bus: ManagerBusService,
+    svc: &ManagerService<SystemPolkit>,
+    svc3: &Manager3Service<SystemPolkit>,
+    monitor: Option<std::thread::JoinHandle<()>>,
+) {
+    let (ended, stuck) = svc3.shutdown();
+    svc.shutdown();
+    if stuck > 0 {
+        tracing::error!(
+            sessions = ended,
+            stuck,
+            "enrollment workers did not stop at shutdown; the IR emitter may remain armed"
+        );
+    } else if ended > 0 {
+        tracing::info!(sessions = ended, "enrollment sessions ended at shutdown");
+    }
+
+    // Closing the connection is what ends the monitor's loop. Waited for
+    // only so long: the process is about to exit either way.
+    bus.shutdown();
+    if let Some(monitor) = monitor {
+        let deadline = std::time::Instant::now() + MONITOR_STOP_TIMEOUT;
+        while !monitor.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if monitor.is_finished() {
+            let _ = monitor.join();
+        } else {
+            tracing::warn!("disconnect monitor did not stop with the bus connection");
+        }
+    }
 }
 
 /// Mark `count` socket-activation descriptors, starting at `first`,
@@ -488,7 +546,7 @@ fn validate_listen_fds(count: Option<&str>, pid: Option<&str>, own_pid: u32) -> 
 /// monitor thread is doing (issue #31).
 fn bind_listener<S, C, V>(
     socket_path: &std::path::Path,
-    auth_gid: u32,
+    acl: impl Into<SocketAcl>,
     dispatcher: &Arc<DaemonDispatcher<S, C, V>>,
 ) -> Result<startup::Started, DaemonError>
 where
@@ -497,7 +555,7 @@ where
     V: VerifyRunner + 'static,
 {
     let dispatcher_for_listener: Arc<DaemonDispatcher<S, C, V>> = Arc::clone(dispatcher);
-    let result = startup::bind(socket_path, auth_gid, dispatcher_for_listener);
+    let result = startup::bind(socket_path, acl, dispatcher_for_listener);
     match result {
         Ok(started) => Ok(started),
         Err(e) => {
@@ -515,7 +573,7 @@ where
 fn adopt_listener<S, C, V>(
     fd: std::os::fd::RawFd,
     socket_path: std::path::PathBuf,
-    auth_gid: u32,
+    acl: impl Into<SocketAcl>,
     dispatcher: &Arc<DaemonDispatcher<S, C, V>>,
 ) -> Result<startup::Started, DaemonError>
 where
@@ -526,7 +584,7 @@ where
     let dispatcher_for_listener: Arc<DaemonDispatcher<S, C, V>> = Arc::clone(dispatcher);
     // `from_fd` is safe here because, with `LISTEN_FDS` set, systemd has
     // passed a bound AF_UNIX listener at `fd` (sd_listen_fds semantics).
-    let result = startup::from_fd(fd, socket_path, auth_gid, dispatcher_for_listener);
+    let result = startup::from_fd(fd, socket_path, acl, dispatcher_for_listener);
     match result {
         Ok(started) => Ok(started),
         Err(e) => {
@@ -539,27 +597,53 @@ where
     }
 }
 
+/// The socket's ACL, from what `/etc/group` says about `namtor-auth`.
+///
+/// Without the group the daemon still starts: root's own authentications
+/// (`sudo`, a display manager's root helper) go on working. What cannot be
+/// decided is who else is a member, so nobody else is let in.
+fn socket_acl(resolved: Result<u32, DaemonError>) -> SocketAcl {
+    match resolved {
+        Ok(gid) => SocketAcl::AuthGroup(gid),
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                "group namtor-auth could not be resolved: the PAM socket serves root and the daemon's own user only, and every other peer is refused until the group exists and the daemon is restarted"
+            );
+            SocketAcl::OwnerOnly
+        }
+    }
+}
+
 /// Run the accept loop until the shutdown flag is observed, then tear the
 /// dispatcher down explicitly — not through whichever thread happens to drop
 /// the last `Arc` (issue #31).
-fn serve_until_shutdown<S, C, V>(listener: Listener, dispatcher: &Arc<DaemonDispatcher<S, C, V>>)
-where
+fn serve_until_shutdown<S, C, V>(
+    listener: Listener,
+    dispatcher: &Arc<DaemonDispatcher<S, C, V>>,
+    shutdown: &'static AtomicBool,
+) where
     S: crate::supervisor::WorkerSupervisor + Send + 'static,
     C: Clock + Send + 'static,
     V: VerifyRunner + 'static,
 {
+    // The listener looks at the flag too, while it serves a connection: a
+    // client that keeps its connection must not keep the daemon (issue #64).
+    let listener = listener.with_shutdown_flag(shutdown);
     loop {
-        if SHUTDOWN.load(Ordering::Relaxed) {
+        if shutdown.load(Ordering::Relaxed) {
             tracing::info!("shutdown signal received, stopping");
             break;
         }
+        // Every call is a tick of the lifecycle's clock as well: this loop
+        // is what gives a warm stream up after its timeout (spec §5.5.2).
         match listener.accept_one() {
             // Connection served.
             Ok(Some(())) => {}
-            // Poll timed out or a signal interrupted it: re-check SHUTDOWN.
+            // Poll timed out or a signal interrupted it: re-check the flag.
             Ok(None) => continue,
             Err(e) => {
-                if SHUTDOWN.load(Ordering::Relaxed) {
+                if shutdown.load(Ordering::Relaxed) {
                     tracing::info!("shutdown signal received during accept, stopping");
                     break;
                 }
@@ -570,6 +654,25 @@ where
     if let Err(e) = dispatcher.shutdown() {
         tracing::error!(error = %e, "worker teardown on shutdown failed");
     }
+}
+
+/// What the manager's recognition test (issue #51) runs on: the dispatcher
+/// itself, so a test goes through the verify engine, the capture factory and
+/// the emitter handling that a PAM authentication goes through, and the two
+/// can never overlap.
+///
+/// Held weakly, as the sleep monitor holds it: the bus service and its
+/// threads must not keep the dispatcher alive past its teardown.
+fn recognition_tester<S, C, V>(
+    dispatcher: &Arc<DaemonDispatcher<S, C, V>>,
+) -> Arc<dyn RecognitionTester>
+where
+    S: crate::supervisor::WorkerSupervisor + Send + 'static,
+    C: Clock + Send + 'static,
+    V: VerifyRunner + 'static,
+    DaemonDispatcher<S, C, V>: Send + Sync,
+{
+    Arc::new(Arc::downgrade(dispatcher))
 }
 
 type ManagerBusHandle = (
@@ -584,6 +687,7 @@ fn start_manager_bus(
     store_dir: &std::path::Path,
     key_path: &std::path::Path,
     enroll_sources: Option<(crate::daemon::CaptureFactory, Manager3EmbedFactory)>,
+    recognition: Arc<dyn RecognitionTester>,
 ) -> Option<ManagerBusHandle> {
     let store = match TemplateStore::open(store_dir, key_path) {
         Ok(s) => Arc::new(s),
@@ -593,14 +697,17 @@ fn start_manager_bus(
         }
     };
     let profile_store: Arc<dyn ProfileStore> = Arc::new(TemplateProfileStore::new(store));
+    // One authority, shared: a caller that has unlocked is unlocked for all
+    // three interfaces.
+    let polkit = SystemPolkit::default();
     let svc = Arc::new(ManagerService::new_with_store(
-        SystemPolkit::default(),
+        polkit.clone(),
         profile_store.clone(),
     ));
     let pamd_root = std::path::PathBuf::from("/etc/pam.d");
     let registry_root = std::path::PathBuf::from("/var/lib/namtor");
     let svc2 = Arc::new(Manager2Service::new(
-        SystemPolkit::default(),
+        polkit.clone(),
         profile_store.clone(),
         pamd_root,
         registry_root,
@@ -608,18 +715,19 @@ fn start_manager_bus(
     // Without these factories `StartEnrollment` creates a session whose
     // first pump fails with "no capture source for session" — which is what
     // the GUI enrollment path did before task 3.6.
-    let svc3 = Arc::new(match enroll_sources {
+    let svc3 = match enroll_sources {
         Some((capture_factory, embed_factory)) => Manager3Service::new_with_capture(
-            SystemPolkit::default(),
+            polkit.clone(),
             profile_store.clone(),
             capture_factory,
             embed_factory,
         ),
         None => {
             tracing::warn!("no camera configured; GUI enrollment will capture no frames");
-            Manager3Service::new(SystemPolkit::default(), profile_store.clone())
+            Manager3Service::new(polkit, profile_store.clone())
         }
-    });
+    };
+    let svc3 = Arc::new(svc3.with_recognition_tester(recognition));
     match ManagerBusService::start_system(svc.clone(), svc2, svc3.clone()) {
         Ok(bus) => Some((bus, svc, svc3)),
         Err(e) => {
@@ -711,6 +819,19 @@ mod teardown_tests {
         ) -> VerifyOutcome {
             VerifyOutcome::unavailable("test")
         }
+
+        fn run_verify_detailed(
+            &mut self,
+            _capture: &mut dyn CaptureSource,
+            _target_uid: u32,
+            _deadline: Instant,
+        ) -> crate::verify::VerifyDetail {
+            crate::verify::VerifyDetail {
+                outcome: VerifyOutcome::unavailable("test"),
+                similarity: None,
+                threshold: 0.0,
+            }
+        }
     }
 
     type TestDispatcher = DaemonDispatcher<ShutdownCountingSupervisor, MockClock, NoVerify>;
@@ -766,12 +887,148 @@ mod teardown_tests {
         let dir = tempfile::tempdir().expect("tmpdir");
         let path = dir.path().join("auth.sock");
         let started = bind_listener(&path, 1000, &disp).expect("bind");
-        SHUTDOWN.store(true, Ordering::Relaxed);
-        serve_until_shutdown(started.listener, &disp);
+        // A flag of the test's own: the daemon's is the process's, and
+        // every test in this binary shares the process.
+        static STOP: AtomicBool = AtomicBool::new(true);
+        serve_until_shutdown(started.listener, &disp, &STOP);
         assert_eq!(
             counter.load(Ordering::SeqCst),
             1,
             "normal termination must shut the worker supervisor down deterministically"
+        );
+    }
+
+    /// Issue #64: SIGTERM waited for the connection that was open. A
+    /// client that keeps its connection, and keeps it busy so that nothing
+    /// else ends it, must not keep the daemon running.
+    #[test]
+    fn a_connected_client_does_not_keep_the_daemon_from_stopping() {
+        use namtor_proto::framing::{decode, encode};
+        use namtor_proto::pam::AuthRequest;
+        use std::os::unix::net::UnixStream;
+
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let (disp, counter) = dispatcher();
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let path = dir.path().join("auth.sock");
+        let gid = nix::unistd::getgid().as_raw() as u32;
+        let started = bind_listener(&path, gid, &disp).expect("bind");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let serving = Arc::clone(&disp);
+        std::thread::spawn(move || {
+            serve_until_shutdown(started.listener, &serving, &STOP);
+            let _ = tx.send(());
+        });
+
+        let mut client = UnixStream::connect(&path).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        decode(&mut client).expect("hello");
+        // Talking all along: neither quiet nor gone.
+        let chatter = std::thread::spawn(move || {
+            while encode(&AuthRequest::Status, &mut client).is_ok() && decode(&mut client).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+
+        STOP.store(true, Ordering::Relaxed);
+
+        let stopped = rx.recv_timeout(Duration::from_secs(4));
+        assert!(
+            stopped.is_ok(),
+            "the daemon was still serving its client four seconds after it was told to stop"
+        );
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            1,
+            "and the worker is shut down as on any other stop"
+        );
+        chatter.join().expect("the client is hung up on");
+    }
+
+    /// Issue #64: without the group nobody can be shown to be a member of
+    /// it. The daemon stood gid 0 in for the group, which let in every peer
+    /// whose group is root's, and logged that it let in everybody.
+    #[test]
+    fn without_the_auth_group_the_socket_is_for_root_and_the_daemon_only() {
+        use crate::acl::PeerCreds;
+
+        let mut acl = None;
+        let events = crate::log_capture::logged(|| {
+            acl = Some(socket_acl(Err(DaemonError::Acl(
+                "namtor-auth group not found".into(),
+            ))));
+        });
+        let acl = acl.expect("an ACL");
+
+        const DAEMON_UID: u32 = 970;
+        let peer = |uid, gid| PeerCreds { pid: 1, uid, gid };
+        assert!(
+            !acl.permits(&peer(1000, 0), DAEMON_UID),
+            "a user whose group is root's is not root"
+        );
+        assert!(!acl.permits(&peer(1000, 1000), DAEMON_UID));
+        assert!(
+            !acl.permits(&peer(120, 120), DAEMON_UID),
+            "a display manager"
+        );
+        assert!(acl.permits(&peer(0, 0), DAEMON_UID), "root");
+        assert!(
+            acl.permits(&peer(DAEMON_UID, 970), DAEMON_UID),
+            "the daemon"
+        );
+
+        let loud: Vec<_> = events
+            .iter()
+            .filter(|e| e.level == tracing::Level::ERROR)
+            .collect();
+        assert_eq!(loud.len(), 1, "{events:?}");
+        assert!(loud[0].message.contains("namtor-auth"), "{:?}", loud[0]);
+        assert!(
+            !loud[0].message.contains("allowing all"),
+            "the line must say what is true: {:?}",
+            loud[0]
+        );
+    }
+
+    /// With the group, the group is the ACL, and nothing is logged about it.
+    #[test]
+    fn a_resolved_auth_group_is_the_acl() {
+        let mut acl = None;
+        let events = crate::log_capture::logged(|| acl = Some(socket_acl(Ok(998))));
+        assert_eq!(acl, Some(SocketAcl::AuthGroup(998)));
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    /// Issue #51: the manager's recognition test is handed the dispatcher
+    /// the PAM listener dispatches to, not an engine of its own, and holds
+    /// it without keeping it alive.
+    #[test]
+    fn the_recognition_tester_is_the_dispatcher_held_weakly() {
+        use crate::recognition_test::RecognitionTestError;
+
+        let (disp, _counter) = dispatcher();
+        let tester = recognition_tester(&disp);
+        assert_eq!(
+            Arc::strong_count(&disp),
+            1,
+            "the tester must not keep the dispatcher alive"
+        );
+
+        // This dispatcher has no capture factory, and says so itself.
+        assert_eq!(
+            tester.test_recognition(1000),
+            Err(RecognitionTestError::NoCamera),
+            "the call reaches the dispatcher"
+        );
+
+        drop(disp);
+        assert_eq!(
+            tester.test_recognition(1000),
+            Err(RecognitionTestError::Failed),
+            "a dispatcher that has been torn down is not resurrected"
         );
     }
 

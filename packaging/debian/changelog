@@ -1,3 +1,28 @@
+namtor (0.4.0-1) unstable; urgency=medium
+
+  * The settings app reaches the daemon after an install or a reboot: it
+    addresses the daemon and lets the bus start it, instead of asking whether
+    it is already running.
+  * One unlock per window: an administrator password when the app starts,
+    through polkit, remembered for that connection. One polkit action,
+    org.namtor.manage, replaces six; enrolling your own face now needs it
+    too. sudo namtor-cli needs no unlock.
+  * Enrolling: a live preview, "angle variety" that counts head turns, an
+    emitter that stays on during the scan, profile deletion, and a
+    recognition test that shows the similarity it reached.
+  * Detector output decoded as the model defines it (face boxes were a third
+    of the face) and the frame no longer stretched; alignment now rotates.
+    Profiles should be enrolled again.
+  * A password dialog left open, a PAM client gone quiet, a scan nobody
+    watches and a camera that delivers nothing no longer hold the daemon, the
+    camera or the emitter, or count as failed logins.
+  * A second profile can be saved after a restart (profile ids collided).
+  * Dependencies: url 2.5.9 (RUSTSEC-2026-0592), rustix, tokio.
+  * Still an experimental preview. The liveness checks are uncalibrated and
+    have not been re-measured since the detector fix.
+
+ -- Nam-tor Project <namtor@example.invalid>  Sat, 05 Dec 2026 03:00:00 +0100
+
 namtor (0.3.9-1) unstable; urgency=medium
 
   * Fix D-Bus activation, bounded emitter cycling, worker lifetime, and GTK switches.

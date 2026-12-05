@@ -3,81 +3,32 @@
 <!DOCTYPE policyconfig PUBLIC
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-
 <policyconfig>
 
   <vendor>Nam-tor</vendor>
-  <vendor_url>https://github.com/nam-tor/nam-tor</vendor_url>
+  <vendor_url>https://github.com/FinleyLaempe/nam-tor</vendor_url>
 
-  <!-- Enroll one's own face template. Safe by default — a user is always
-       allowed to enroll their own biometric profile. -->
-  <action id="org.namtor.enroll-self">
-    <description>Enroll own face profile</description>
-    <message>Authentication is required to enroll your own face profile.</message>
-    <defaults>
-      <allow_any>no</allow_any>
-      <allow_inactive>yes</allow_inactive>
-      <allow_active>yes</allow_active>
-    </defaults>
-  </action>
+  <!-- The one action. A client unlocks it once (org.namtor.Access1.Unlock)
+       and the daemon remembers that for as long as the client stays on the
+       bus; until then the client can look but not change anything: no
+       enrolling, deleting or renaming a face profile, no switching face
+       authentication on or off for a login service.
 
-  <!-- Enroll a face template for a different user. Requires admin auth and
-       is retained for the session (auth_admin_keep). -->
-  <action id="org.namtor.enroll-other">
-    <description>Enroll another user's face profile</description>
-    <message>Authentication is required to enroll a face profile for another user.</message>
-    <defaults>
-      <allow_any>no</allow_any>
-      <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
-    </defaults>
-  </action>
+       auth_admin, not auth_admin_keep: the daemon does the remembering, per
+       connection, so polkit must not also hand out a pass that outlives it.
 
-  <!-- Delete a face profile. Destructive — requires admin auth, retained. -->
-  <action id="org.namtor.delete">
-    <description>Delete a face profile</description>
-    <message>Authentication is required to delete a face profile.</message>
+       The owner annotation is what lets the daemon ask at all. It runs as
+       the system user namtor, and polkit answers questions about another
+       user's process only for root and for an action's owner. -->
+  <action id="org.namtor.manage">
+    <description>Manage face authentication</description>
+    <message>Authentication is required to manage face authentication.</message>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>auth_admin</allow_active>
     </defaults>
-  </action>
-
-  <!-- Configure profile settings (rename, enable/disable, review, merge,
-       replace). Requires admin auth, retained. -->
-  <action id="org.namtor.configure">
-    <description>Configure face profile settings</description>
-    <message>Authentication is required to configure face profile settings.</message>
-    <defaults>
-      <allow_any>no</allow_any>
-      <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
-    </defaults>
-  </action>
-
-  <!-- Toggle pam_namtor.so in a PAM service file. System-level change —
-       requires admin auth, retained for the session. -->
-  <action id="org.namtor.configure-pam">
-    <description>Toggle PAM face authentication for a login service</description>
-    <message>Authentication is required to enable or disable face authentication for a PAM login service.</message>
-    <defaults>
-      <allow_any>no</allow_any>
-      <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
-    </defaults>
-  </action>
-
-  <!-- Restart the Nam-tor daemon service. System-level change — requires
-       admin auth, retained for the session. USA-8. -->
-  <action id="org.namtor.restart-daemon">
-    <description>Restart the Nam-tor daemon</description>
-    <message>Authentication is required to restart the Nam-tor system daemon.</message>
-    <defaults>
-      <allow_any>no</allow_any>
-      <allow_inactive>auth_admin</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
-    </defaults>
+    <annotate key="org.freedesktop.policykit.owner">unix-user:namtor</annotate>
   </action>
 
 </policyconfig>

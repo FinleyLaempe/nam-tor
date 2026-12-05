@@ -4,8 +4,15 @@
 # Per-locale .po files live here (e.g. de.po, fr.po). The .pot template
 # is generated from packaging/po/POTFILES.in via:
 #
-#   xgettext --package-name=namtor-ui --package-version=0.1.0 \
+#   xgettext --language=Rust --keyword=tr --keyword=tr_args --from-code=UTF-8 \
+#     --add-location=file --sort-by-file \
+#     --package-name=namtor-ui --package-version=<version> \
 #     -f packaging/po/POTFILES.in -o packaging/po/namtor-ui.pot
+#
+# (run from the repository root; needs gettext 0.24 or later for Rust). The
+# app marks its strings with tr("…") and tr_args("… {} …", …), hence the two
+# keywords. A string that reaches tr() through a variable is invisible to
+# the extractor: keep literals at the call.
 #
 # To start a new locale:
 #

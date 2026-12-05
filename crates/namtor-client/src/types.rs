@@ -11,6 +11,11 @@
 //! Privacy invariant (asserted by `tests/privacy_scan.rs`): none of these
 //! types carry embeddings, raw frames, match scores, or thresholds. The UI
 //! only ever sees names, booleans, counts, quality *labels*, and timestamps.
+//! There are two exceptions, each kept apart from every other type here:
+//! while a person is enrolling, a small picture of what the camera sees
+//! ([`PreviewFrame`], issue #47); and, when somebody who has unlocked the
+//! manager asks for a recognition test, how similar their face was
+//! ([`RecognitionReport`], issue #51).
 
 use std::fmt;
 
@@ -337,6 +342,198 @@ pub struct EnrollmentReviewV3 {
 }
 
 // ---------------------------------------------------------------------------
+// Preview — org.namtor.Preview1
+// ---------------------------------------------------------------------------
+
+/// What the camera sees, small, for the person enrolling to centre their face
+/// by (issue #47). Returned by `org.namtor.Preview1.GetFrame` (wire `uuay`):
+/// 8-bit grey, `width * height` samples row by row from the top left, neither
+/// side longer than 320.
+///
+/// The daemon hands it to the connection that started the enrollment session
+/// and to nobody else, on request only, and keeps it no longer than the
+/// session is capturing. This side keeps the same discipline by construction:
+/// the type is not `Serialize`, so it cannot be put into a view model, a file
+/// or a JSON log line, and its `Debug` prints the size and nothing of the
+/// picture. Show it and let it go.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PreviewFrame {
+    /// Samples per row.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// `width * height` grey samples.
+    pub pixels: Vec<u8>,
+}
+
+impl PreviewFrame {
+    /// A frame from the three values on the wire. `Ok(None)` for `0, 0, []`,
+    /// which is how the daemon says it has no frame; an error for a reply
+    /// whose sample count is not `width * height`, so that nothing downstream
+    /// has to index a buffer on trust.
+    pub fn from_wire(width: u32, height: u32, pixels: Vec<u8>) -> ManagerResult<Option<Self>> {
+        if width == 0 && height == 0 && pixels.is_empty() {
+            return Ok(None);
+        }
+        let expected = (width as usize).checked_mul(height as usize);
+        if width == 0 || height == 0 || expected != Some(pixels.len()) {
+            return Err(ManagerError::Transport(format!(
+                "GetFrame: {} samples for a {width}x{height} frame",
+                pixels.len()
+            )));
+        }
+        Ok(Some(Self {
+            width,
+            height,
+            pixels,
+        }))
+    }
+}
+
+impl fmt::Debug for PreviewFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreviewFrame")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recognition test — org.namtor.Test1
+// ---------------------------------------------------------------------------
+
+/// What a recognition test concluded (wire `s`, snake_case).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecognitionVerdict {
+    /// The face was recognised: a login would have succeeded.
+    Match,
+    /// A face was seen and was not recognised.
+    NoMatch,
+    /// No face was found in what the camera saw.
+    NoFace,
+    /// The user has no profile to compare with.
+    NoProfile,
+}
+
+impl RecognitionVerdict {
+    /// Snake_case wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Match => "match",
+            Self::NoMatch => "no_match",
+            Self::NoFace => "no_face",
+            Self::NoProfile => "no_profile",
+        }
+    }
+
+    /// Parse the wire string. `None` for a word this build does not know.
+    pub fn from_wire(s: &str) -> Option<Self> {
+        match s {
+            "match" => Some(Self::Match),
+            "no_match" => Some(Self::NoMatch),
+            "no_face" => Some(Self::NoFace),
+            "no_profile" => Some(Self::NoProfile),
+            _ => None,
+        }
+    }
+}
+
+/// Whether the liveness check passed (wire `s`, snake_case). The daemon says
+/// this much and nothing about which check or by how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LivenessCheck {
+    /// The face in front of the camera was taken for a live one.
+    Passed,
+    /// It was not.
+    Failed,
+    /// The test ended before there was anything to check.
+    NotChecked,
+}
+
+impl LivenessCheck {
+    /// Snake_case wire string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::NotChecked => "not_checked",
+        }
+    }
+
+    /// Parse the wire string. `None` for a word this build does not know.
+    pub fn from_wire(s: &str) -> Option<Self> {
+        match s {
+            "passed" => Some(Self::Passed),
+            "failed" => Some(Self::Failed),
+            "not_checked" => Some(Self::NotChecked),
+            _ => None,
+        }
+    }
+}
+
+/// The result of a recognition test (issue #51), as returned by
+/// `org.namtor.Test1.Recognize` (wire `suus`).
+///
+/// This is the one place a similarity leaves the daemon. It is given to a
+/// connection that has unlocked the manager, about its own user, on request,
+/// and it is for the screen: like [`PreviewFrame`], the type is not
+/// `Serialize`, so it cannot become part of a view model, a file or a JSON
+/// log line, and its `Debug` leaves the two numbers out.
+///
+/// The numbers are a similarity and the similarity a login accepts from.
+/// Neither is a probability, and nothing that shows them may call them one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RecognitionReport {
+    /// What the test concluded.
+    pub verdict: RecognitionVerdict,
+    /// How similar the face was to the closest enrolled one, 0–100. Zero
+    /// whenever the daemon reports no comparison: no face, no profile, a
+    /// failed liveness check.
+    pub similarity_percent: u32,
+    /// The similarity a login accepts from, 0–100.
+    pub accept_from_percent: u32,
+    /// Whether the liveness check passed.
+    pub liveness: LivenessCheck,
+}
+
+impl RecognitionReport {
+    /// A report from the four values on the wire. An error for a verdict or
+    /// liveness word this build does not know and for a percentage over 100,
+    /// so that nothing downstream has to decide what an unknown reply means.
+    pub fn from_wire(
+        verdict: &str,
+        similarity: u32,
+        accept_from: u32,
+        liveness: &str,
+    ) -> ManagerResult<Self> {
+        let malformed = |what: &str| ManagerError::Transport(format!("Recognize: {what}"));
+        let verdict =
+            RecognitionVerdict::from_wire(verdict).ok_or_else(|| malformed("unknown verdict"))?;
+        let liveness =
+            LivenessCheck::from_wire(liveness).ok_or_else(|| malformed("unknown liveness"))?;
+        if similarity > 100 || accept_from > 100 {
+            return Err(malformed("a percentage over 100"));
+        }
+        Ok(Self {
+            verdict,
+            similarity_percent: similarity,
+            accept_from_percent: accept_from,
+            liveness,
+        })
+    }
+}
+
+impl fmt::Debug for RecognitionReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecognitionReport")
+            .field("verdict", &self.verdict)
+            .field("liveness", &self.liveness)
+            .finish_non_exhaustive()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 
@@ -373,6 +570,18 @@ pub enum ManagerError {
     /// program holds it. Its own variant so the UI can show a remedy.
     #[error("camera is busy: {0}")]
     CameraBusy(String),
+    /// `org.namtor.Error.UnlockUnavailable` — the manager could not be
+    /// unlocked because nobody could be asked: the session has no polkit
+    /// authentication agent, polkit cannot be reached or does not know the
+    /// action, or the password dialog was not answered in time. The detail
+    /// says which, in the daemon's words.
+    ///
+    /// Not a refusal, which is [`Denied`](Self::Denied). After a refusal
+    /// there is a password to enter again; here no dialog came up, and
+    /// asking again changes nothing until what kept it from coming up is
+    /// put right.
+    #[error("unlock unavailable: {0}")]
+    UnlockUnavailable(String),
     /// v2: `org.namtor.Error.Unsupported` — PAM service is unsupported.
     #[error("unsupported: {0}")]
     Unsupported(String),
@@ -382,11 +591,16 @@ pub enum ManagerError {
     /// v2: `org.namtor.Error.Conflict` — concurrent PAM edit conflict.
     #[error("conflict: {0}")]
     Conflict(String),
-    /// `org.freedesktop.DBus.Error.ServiceUnknown` — bus reachable but
-    /// `org.namtor.Manager` is not registered.
+    /// `org.freedesktop.DBus.Error.ServiceUnknown` — the bus is reachable
+    /// and has no daemon to hand the call to: nothing owns
+    /// `org.namtor.Manager` and no service file lets the bus start it. A
+    /// daemon that is installed but not running is *not* this; the bus
+    /// starts it on the first call.
     #[error("namtor service not registered on the system bus")]
     ServiceNotRegistered,
-    /// Bus itself unreachable (system bus not running, access denied).
+    /// The daemon could not be reached: the bus itself is unreachable
+    /// (system bus not running, access denied), the bus tried to start the
+    /// daemon and could not, or the daemon went away before it answered.
     #[error("daemon unavailable: {0}")]
     DaemonUnavailable(String),
     /// Any other transport or protocol failure.

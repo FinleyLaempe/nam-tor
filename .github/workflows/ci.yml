@@ -84,12 +84,12 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - name: Install system deps (GTK4, libadwaita, pam, openssl, udev, seccomp, xvfb)
+      - name: Install system deps (GTK4, libadwaita, pam, openssl, udev, seccomp, xvfb, dbus)
         run: |
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends \
                 libgtk-4-dev libadwaita-1-dev libpam0g-dev libssl-dev \
-                libudev-dev libseccomp-dev pkg-config xvfb
+                libudev-dev libseccomp-dev pkg-config xvfb dbus
 
       # Gate 6a — SPDX license headers on every Rust source file.
       - name: SPDX headers
@@ -110,7 +110,13 @@ jobs:
       # No `--skip` and no `--exclude`: the listener deadlock that forced
       # `--skip concurrent_connections_serialise` is fixed, and namtor-kde
       # (the only crate that needed KF6/Qt6) no longer exists.
+      # NAMTOR_REQUIRE_BUS_TESTS: the client's activation test (#42) drives a
+      # private dbus-daemon. Without the binary it skips; here that is a
+      # failure, so the one test that proves the settings app can start the
+      # daemon cannot silently stop running.
       - name: cargo test --all
+        env:
+          NAMTOR_REQUIRE_BUS_TESTS: "1"
         run: xvfb-run -a cargo test --workspace -- --test-threads=1
 
       # Gate 1a — namtor-proto carries no ML deps (existing G5.1 check).
