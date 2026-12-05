@@ -1,4 +1,4 @@
-.TH NAMTOR-CLI 1 "2026-09-16" "namtor 0.1.0" "User Commands"
+.TH NAMTOR-CLI 1 "2026-12-05" "namtor 0.4.0" "User Commands"
 .SH NAME
 namtor\-cli \- enrol and manage Nam-tor face authentication
 .SH SYNOPSIS
@@ -24,6 +24,21 @@ flag on
 and
 .B remove
 selects a direct-store recovery path that does not need a running daemon.
+.SH AUTHORISATION
+Changing anything takes an administrator: enrolling, removing or renaming
+a profile, your own included. Run as an ordinary user, a command that
+changes something asks the daemon to unlock first, and the desktop's
+authentication agent shows a password dialog (polkit action
+.BR org.namtor.manage ).
+The unlock lasts for that one command. Where no dialog can be shown, or the
+password is refused, the command says so in one line and exits with status
+1.
+.PP
+root needs no unlock:
+.B sudo namtor\-cli
+.I COMMAND
+works on a machine with no desktop session and no authentication agent.
+Listing and status need no unlock for your own profiles.
 .SH COMMANDS
 .TP
 .B status
@@ -33,6 +48,14 @@ Report the selected device, stream state and protection level.
 Enrol a face template using the daemon-driven continuous enrollment
 lifecycle: start, watch live progress, press Enter to stop, then Save,
 Resume or Discard at the review step.
+While the scan runs a line shows how many views were kept, the quality of
+the camera's view, the angle variety, and what to do next; turn your head
+slowly to the left and to the right until the variety is full. On a
+terminal the line is rewritten in place, elsewhere it is printed now and
+then. The command keeps asking the daemon for progress while it waits for
+Enter, because the daemon pauses a scan that nobody has asked about for a
+few seconds. If the daemon pauses the scan anyway, or the camera is busy
+on Resume, the command says so and offers the review choices again.
 .B SIGINT
 discards cleanly.
 .TP

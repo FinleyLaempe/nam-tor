@@ -17,8 +17,24 @@ use crate::diagnostics::{
 use crate::status::{run_status_command, DbusStatusSource};
 use namtor_layout::{InstallRoot, LayoutPaths};
 
+/// Shown under the commands by `--help`: who may change what, since the
+/// answer changed with 0.4.0 (issue #50).
+const ACCESS_HELP: &str = "\
+Administrator rights:
+  Enrolling, removing and every other change to face authentication needs an
+  administrator. Run the command with sudo, or run it as yourself in a
+  graphical session: the daemon then asks for an administrator password once,
+  in the desktop's password dialog. Where no dialog can be shown (a plain
+  terminal, ssh) use sudo, or the Nam-tor settings app. `status` and `list`
+  need neither.";
+
 #[derive(Debug, Parser)]
-#[command(name = "namtor cli", about = "Nam-tor user CLI", version)]
+#[command(
+    name = "namtor cli",
+    about = "Nam-tor user CLI",
+    version,
+    after_help = ACCESS_HELP
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -148,7 +164,7 @@ pub fn main(argv: Vec<String>) -> ExitCode {
                 )
             } else {
                 match crate::list::DbusProfileSource::connect() {
-                    Ok(source) => crate::list::run_list_daemon(&source),
+                    Ok(source) => crate::list::run_list_daemon(&source.unlocking()),
                     Err(e) => {
                         eprintln!("list: {e}");
                         std::process::ExitCode::FAILURE
@@ -172,7 +188,9 @@ pub fn main(argv: Vec<String>) -> ExitCode {
                 )
             } else {
                 match crate::list::DbusProfileSource::connect() {
-                    Ok(source) => crate::list::run_remove_daemon(&source, uid, &profile_id),
+                    Ok(source) => {
+                        crate::list::run_remove_daemon(&source.unlocking(), uid, &profile_id)
+                    }
                     Err(e) => {
                         eprintln!("remove: {e}");
                         std::process::ExitCode::FAILURE
@@ -361,6 +379,19 @@ mod arg_gating_tests {
             "/dev/video2",
         ])
         .expect("the local flow still takes its own paths");
+    }
+
+    /// Issue #50: since 0.4.0 a change needs an administrator, and the help
+    /// is where somebody who was just refused looks first. It has to name
+    /// both ways that work.
+    #[test]
+    fn help_says_who_may_change_things_and_how() {
+        use clap::CommandFactory;
+
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("sudo"), "{help}");
+        assert!(help.contains("password dialog"), "{help}");
+        assert!(help.contains("settings app"), "{help}");
     }
 
     /// `--user` works on both paths and must not have been swept up.

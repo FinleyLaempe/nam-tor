@@ -12,7 +12,6 @@
 //! 8 diverse templates, stores encrypted. Kept for v1 compatibility and for
 //! environments where the daemon is not running.
 
-use std::io::{stdin, BufReader};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -23,7 +22,9 @@ use namtor_recog::quality::laplacian_stddev;
 use namtor_store::template::{EnrollmentMeta, Template, TemplateRecord};
 use namtor_store::{StoreError, TemplateStore};
 
-use crate::enroll_session::{install_sigint_handler, run_v3_session, DbusEnrollmentServiceV3};
+use crate::enroll_session::{
+    enroll_over, install_sigint_handler, EnrollmentError, LineKeys, Screen,
+};
 
 /// The system user that owns the template store in production. The
 /// sysusers.d entry (`packaging/sysusers.d/namtor.conf`) installs it; the
@@ -338,10 +339,10 @@ pub fn run_enroll_v3(user: Option<String>) -> ExitCode {
         }
     };
 
-    let service = match DbusEnrollmentServiceV3::connect() {
-        Ok(s) => s,
+    let conn = match zbus::blocking::Connection::system() {
+        Ok(conn) => conn,
         Err(e) => {
-            eprintln!("error: {e}");
+            eprintln!("error: {}", EnrollmentError::Transport(e.to_string()));
             eprintln!("hint: is the namtor-daemon running? Or use `namtor-cli enroll --old` for the local capture path.");
             return ExitCode::FAILURE;
         }
@@ -352,13 +353,27 @@ pub fn run_enroll_v3(user: Option<String>) -> ExitCode {
         eprintln!("warning: {e}; Ctrl+C will hard-terminate");
     }
 
-    let mut reader = BufReader::new(stdin());
-    run_v3_session(
-        &service,
+    // The terminal is read on a thread of its own. Read here, the scan
+    // would be asked about once and then not again until Enter, and the
+    // daemon stops a scan nobody asks about (issues #57, #70).
+    let mut keys = match LineKeys::stdin() {
+        Ok(keys) => keys,
+        Err(e) => {
+            eprintln!("error: the terminal cannot be read: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // As a normal user the daemon asks for the unlock before it starts a
+    // session; `enroll_over` answers that once, on this connection (issue
+    // #50). Under sudo it is never asked.
+    enroll_over(
+        &conn,
         identity.uid,
         &identity.username,
-        &mut reader,
+        &mut keys,
         &cancel_flag,
+        &mut Screen::stderr(),
     )
     .to_exit_code()
 }

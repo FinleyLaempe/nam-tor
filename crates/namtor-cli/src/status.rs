@@ -22,6 +22,8 @@ use std::process::ExitCode;
 use serde::{Deserialize, Serialize};
 use zbus::zvariant::Type;
 
+use crate::unlock::{with_unlock, BusUnlock, Lockable, UnlockFailure};
+
 /// D-Bus bus name / object path / interface for `org.namtor.Manager` (v1).
 const MANAGER_BUS_NAME: &str = "org.namtor.Manager";
 const MANAGER_OBJECT_PATH: &str = "/org/namtor/Manager";
@@ -59,6 +61,11 @@ pub enum StatusError {
     Transport(String),
     /// The daemon rejected the call (polkit deny, wrong state).
     Daemon(String),
+    /// The daemon wants the caller to unlock first (issue #50). It asks
+    /// that of nobody for a status today.
+    Challenge(String),
+    /// The call needed the unlock and it could not be had.
+    Locked(UnlockFailure),
 }
 
 impl std::fmt::Display for StatusError {
@@ -66,11 +73,23 @@ impl std::fmt::Display for StatusError {
         match self {
             StatusError::Transport(m) => write!(f, "daemon unreachable: {m}"),
             StatusError::Daemon(m) => write!(f, "daemon error: {m}"),
+            StatusError::Challenge(_) => write!(f, "{}", UnlockFailure::StillLocked),
+            StatusError::Locked(why) => write!(f, "{why}"),
         }
     }
 }
 
 impl std::error::Error for StatusError {}
+
+impl Lockable for StatusError {
+    fn is_challenge(&self) -> bool {
+        matches!(self, Self::Challenge(_))
+    }
+
+    fn locked(why: UnlockFailure) -> Self {
+        Self::Locked(why)
+    }
+}
 
 /// Source of daemon status. Production uses [`DbusStatusSource`]; tests inject
 /// a fake implementation.
@@ -97,6 +116,9 @@ impl Default for DbusStatusSource {
 }
 
 fn classify_dbus_error(e: zbus::Error) -> StatusError {
+    if crate::unlock::is_challenge(&e) {
+        return StatusError::Challenge(e.to_string());
+    }
     let msg = e.to_string();
     match e {
         zbus::Error::FDO(boxed) => match *boxed {
@@ -128,8 +150,13 @@ impl StatusSource for DbusStatusSource {
             MANAGER_INTERFACE,
         )
         .map_err(|e| StatusError::Transport(e.to_string()))?;
-        let report: StatusReport = proxy.call("GetStatus", &()).map_err(classify_dbus_error)?;
-        Ok(report)
+        // Through the same helper as every other call to the daemon. A
+        // status needs no unlock today, so nothing is ever asked here.
+        with_unlock(&BusUnlock::on(&conn), || {
+            proxy
+                .call::<_, _, StatusReport>("GetStatus", &())
+                .map_err(classify_dbus_error)
+        })
     }
 }
 

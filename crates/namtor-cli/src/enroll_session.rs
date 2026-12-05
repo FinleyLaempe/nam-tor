@@ -622,19 +622,33 @@ fn aggregate_quality(qs: &[&EnrollmentQuality]) -> EnrollmentQuality {
 // hermetic tests in [`tests::v3`] can drive it against a fake without a real
 // D-Bus daemon or camera.
 
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use crate::unlock::{with_unlock, BusUnlock, Lockable, Unlock, UnlockFailure, Unlocking};
 
 #[cfg(unix)]
 use nix::unistd::isatty;
 
 /// Interval between `PollProgress` D-Bus calls in the v3 enrollment driver
 /// (USA-7). The first poll is immediate so the operator sees progress without
-/// a 500 ms startup delay; subsequent polls are spaced by this interval.
-const POLL_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+/// a startup delay; subsequent polls are spaced by this interval.
+///
+/// The polls are also what keeps the scan running: the daemon stops the
+/// capture of a session it has not been asked about for 5 s (issue #57). 400
+/// ms, so that with the time a call takes two polls are never 500 ms apart.
+const POLL_PROGRESS_INTERVAL: Duration = Duration::from_millis(400);
+
+/// The longest the driver waits for a key before it looks at the interrupt
+/// flag again: how soon Ctrl+C is acted on.
+const KEY_WAIT: Duration = Duration::from_millis(50);
+
+/// How often a progress line is printed where it cannot be rewritten in
+/// place (a pipe, a log file), unless what to do changes sooner.
+const SPARSE_PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
 /// v3 enrollment progress mirror (frozen wire `(ssuuuuuys)`). Matches
 /// `namtor-daemon::manager::contract::EnrollmentProgressV3` and
@@ -690,6 +704,13 @@ pub enum EnrollmentError {
     /// it. Carries no D-Bus jargon: this is the one enrollment failure an
     /// operator can fix, and the message says how.
     CameraBusy(String),
+    /// The daemon wants the caller to unlock first (issue #50). At the start
+    /// of an enrollment that is a normal user who has not unlocked, and
+    /// [`Unlocking`] sees to it. In the middle of one it is a daemon that
+    /// was restarted, and the session is gone with it.
+    Challenge(String),
+    /// The enrollment needed the unlock and it could not be had.
+    Locked(UnlockFailure),
 }
 
 impl std::fmt::Display for EnrollmentError {
@@ -700,6 +721,14 @@ impl std::fmt::Display for EnrollmentError {
             EnrollmentError::MalformedTuple(m) => {
                 write!(f, "enrollment malformed v3 tuple: {m}")
             }
+            // Neither prints the D-Bus error as it came: its name is no
+            // advice.
+            EnrollmentError::Challenge(_) => write!(
+                f,
+                "the daemon no longer knows this enrollment: it was restarted and asks for \
+                 an administrator again. Start the enrollment again."
+            ),
+            EnrollmentError::Locked(why) => write!(f, "{why}"),
             EnrollmentError::CameraBusy(detail) => write!(
                 f,
                 "the camera is in use by another program.\n  \
@@ -713,6 +742,16 @@ impl std::fmt::Display for EnrollmentError {
 }
 
 impl std::error::Error for EnrollmentError {}
+
+impl Lockable for EnrollmentError {
+    fn is_challenge(&self) -> bool {
+        matches!(self, Self::Challenge(_))
+    }
+
+    fn locked(why: UnlockFailure) -> Self {
+        Self::Locked(why)
+    }
+}
 
 /// The v3 enrollment service the CLI drives. Production uses a D-Bus impl
 /// (see [`DbusEnrollmentServiceV3`]); tests use [`FakeEnrollmentServiceV3`].
@@ -734,51 +773,272 @@ pub trait EnrollmentServiceV3 {
         -> Result<Option<EnrollmentProgressV3>, EnrollmentError>;
 }
 
-/// Coarse quality-bucket label for display (matches the daemon's
-/// `QualityBucket::from_percent` mapping: 0=low, 1=medium, 2=high).
-fn bucket_label(bucket: u8) -> &'static str {
-    match bucket {
-        0 => "low",
-        1 => "medium",
-        _ => "high",
+/// An enrollment service whose first call unlocks the daemon when it asks
+/// for that (issue #50).
+///
+/// Only `start`. A challenge to a later step means the daemon was restarted
+/// and the session went with it: unlocking would raise a password dialog in
+/// the middle of a scan, for a session that no longer exists. Those steps
+/// are passed on as they are, and the driver ends the enrollment on the
+/// error.
+impl<S: EnrollmentServiceV3, U: Unlock> EnrollmentServiceV3 for Unlocking<S, U> {
+    fn start(&self, uid: u32, name: &str) -> Result<String, EnrollmentError> {
+        with_unlock(&self.gate, || self.inner.start(uid, name))
+    }
+
+    fn stop(&self, session: &str) -> Result<(), EnrollmentError> {
+        self.inner.stop(session)
+    }
+
+    fn resume(&self, session: &str) -> Result<(), EnrollmentError> {
+        self.inner.resume(session)
+    }
+
+    fn review(&self, session: &str) -> Result<EnrollmentReviewV3, EnrollmentError> {
+        self.inner.review(session)
+    }
+
+    fn commit(&self, session: &str) -> Result<String, EnrollmentError> {
+        self.inner.commit(session)
+    }
+
+    fn cancel(&self, session: &str) -> Result<(), EnrollmentError> {
+        self.inner.cancel(session)
+    }
+
+    fn poll_progress(
+        &self,
+        session: &str,
+    ) -> Result<Option<EnrollmentProgressV3>, EnrollmentError> {
+        self.inner.poll_progress(session)
     }
 }
 
-/// Print a single progress line to stderr. Uses carriage-return to overwrite
-/// in place when driven from a terminal. Terminology follows the spec:
-/// "capture quality" (not "accuracy"), "guidance" (not "score"),
-/// "accepted/rejected" (not "match/no-match").
-fn print_progress(p: &EnrollmentProgressV3) {
-    eprint!(
-        "\r{}: quality {}% [{}], diversity {}%, accepted {}/{}, rejected {}  [{}]   ",
-        p.phase,
-        p.quality_percent,
-        bucket_label(p.quality_bucket),
-        p.diversity_percent,
-        p.frames_accepted,
-        p.frames_seen,
-        p.frames_rejected,
-        p.guidance
-    );
-}
-
-/// Print the review summary.
-fn print_review(r: &EnrollmentReviewV3) {
-    eprintln!();
-    eprintln!(
-        "review: ready_to_save={}, quality {}%, diversity {}%, accepted {}, guidance [{}]",
-        r.ready_to_save, r.quality_percent, r.diversity_percent, r.frames_accepted, r.guidance
-    );
-}
-
-/// Read a single line of operator input (the Save/Resume/Discard choice).
-/// Returns the trimmed uppercase first character, or `None` on EOF.
-fn read_choice<R: BufRead>(reader: &mut R) -> Option<char> {
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return None;
+/// What the daemon's guidance word asks the person to do, in a few words.
+///
+/// The word is one of a closed set. One this build does not know is not
+/// printed as it came: a raw `move_way_back` is no instruction, so the
+/// person is told the one thing that is always right.
+fn instruction_for(guidance: &str) -> &'static str {
+    match guidance {
+        "centering" => "center your face",
+        "better_lighting" => "find better light",
+        "move_closer" => "move closer",
+        "move_back" => "move back a little",
+        "hold_still" => "hold still",
+        "face_front" => "face the camera",
+        "insufficient_pose" => "turn your head slowly",
+        "looking_good" => "good, keep turning",
+        _ => "keep your face in view",
     }
-    line.trim().chars().next().map(|c| c.to_ascii_uppercase())
+}
+
+/// The scan's progress in one line: how many views were kept, how good the
+/// camera's view is, how many angles are covered, and what to do now.
+///
+/// Nothing but the coarse numbers the daemon sends. Shorter than an
+/// 80-column terminal line even with five-digit counts, because a line that
+/// wraps cannot be rewritten in place. Terminology follows the spec: quality of
+/// the capture (not "accuracy"), guidance (not "score").
+fn progress_text(p: &EnrollmentProgressV3) -> String {
+    let instruction = instruction_for(&p.guidance);
+    // Before the first view there is nothing measured, and a "0%" would be a
+    // statement about a camera that has not delivered anything yet.
+    if p.frames_seen == 0 {
+        return format!("waiting for the first view: {instruction}");
+    }
+    format!(
+        "views kept {}, quality {}%, angle variety {}%: {instruction}",
+        p.frames_accepted, p.quality_percent, p.diversity_percent
+    )
+}
+
+/// The review summary, in the words of the progress line.
+fn review_text(r: &EnrollmentReviewV3) -> String {
+    let verdict = if r.ready_to_save {
+        "ready to save".to_string()
+    } else {
+        format!("not ready to save yet: {}", instruction_for(&r.guidance))
+    };
+    format!(
+        "review: views kept {}, quality {}%, angle variety {}% - {verdict}",
+        r.frames_accepted, r.quality_percent, r.diversity_percent
+    )
+}
+
+/// What came of waiting for the operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// A line, as it was entered.
+    Line(String),
+    /// Nothing, within the time waited.
+    Nothing,
+    /// There is no more input: it has ended, or there never was any.
+    Closed,
+}
+
+/// Where the operator's lines come from.
+///
+/// While a scan runs the driver has two things to do at once: wait for
+/// Enter, and keep asking the daemon about the scan, which is what keeps the
+/// daemon from stopping it (issue #57). So waiting for a line is always for
+/// a stated time, and an implementation has to come back within it. A read
+/// of the terminal cannot: it blocks until Enter, which is how the driver
+/// came to ask once and then sit still (issue #70). [`LineKeys`] reads on a
+/// thread of its own.
+pub trait Keys {
+    /// The next line, if one is waiting or arrives within `wait`.
+    /// [`Typed::Closed`] is answered at once.
+    fn line_within(&mut self, wait: Duration) -> Typed;
+
+    /// Whether somebody is there to answer a question: the input is a
+    /// terminal.
+    fn is_interactive(&self) -> bool;
+}
+
+/// The operator's lines, read on a thread of their own and handed over
+/// through a channel, so that waiting for one never holds the driver up for
+/// longer than it asked for.
+pub struct LineKeys {
+    lines: std::sync::mpsc::Receiver<String>,
+    interactive: bool,
+}
+
+impl LineKeys {
+    /// Read `input` line by line on a new thread. `interactive` says whether
+    /// somebody is at the other end of it.
+    ///
+    /// The thread ends with the input, or with the process: it is blocked in
+    /// a read for most of its life and is not waited for.
+    pub fn spawn(
+        mut input: impl BufRead + Send + 'static,
+        interactive: bool,
+    ) -> std::io::Result<Self> {
+        let (entered, lines) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("namtor-cli-keys".into())
+            .spawn(move || loop {
+                let mut line = String::new();
+                match input.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if entered.send(line).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { lines, interactive })
+    }
+
+    /// The keys of the terminal the command was started on.
+    pub fn stdin() -> std::io::Result<Self> {
+        Self::spawn(std::io::BufReader::new(std::io::stdin()), stdin_is_tty())
+    }
+}
+
+impl Keys for LineKeys {
+    fn line_within(&mut self, wait: Duration) -> Typed {
+        use std::sync::mpsc::RecvTimeoutError;
+        match self.lines.recv_timeout(wait) {
+            Ok(line) => Typed::Line(line),
+            Err(RecvTimeoutError::Timeout) => Typed::Nothing,
+            Err(RecvTimeoutError::Disconnected) => Typed::Closed,
+        }
+    }
+
+    fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+}
+
+/// Where the session talks to the operator: its messages, and the progress
+/// of the scan.
+///
+/// On a terminal the progress is one line, rewritten in place at every poll
+/// that has something new. Where a line cannot be rewritten (a pipe, a log
+/// file) it is printed now and then: when what to do changes, and otherwise
+/// every [`SPARSE_PROGRESS_EVERY`].
+pub struct Screen<W: Write> {
+    out: W,
+    in_place: bool,
+    poll_every: Duration,
+    /// The width of the progress line that is on the terminal and not ended
+    /// by a newline yet, if there is one.
+    open_line: Option<usize>,
+    /// What the last progress line printed outside a terminal said to do,
+    /// and when it was printed.
+    last_sparse: Option<(&'static str, Instant)>,
+}
+
+impl Screen<std::io::Stderr> {
+    /// Standard error, where this command says everything about a session:
+    /// in place if that is a terminal.
+    pub fn stderr() -> Self {
+        Self::new(std::io::stderr(), stderr_is_tty())
+    }
+}
+
+impl<W: Write> Screen<W> {
+    /// Write to `out`. `in_place` says whether a line there can be
+    /// rewritten, which is what a terminal does with a carriage return.
+    pub fn new(out: W, in_place: bool) -> Self {
+        Self {
+            out,
+            in_place,
+            poll_every: POLL_PROGRESS_INTERVAL,
+            open_line: None,
+            last_sparse: None,
+        }
+    }
+
+    /// Ask the daemon about the scan this often. For tests, which cannot
+    /// wait as long as an operator does.
+    pub fn polling_every(mut self, every: Duration) -> Self {
+        self.poll_every = every;
+        self
+    }
+
+    /// Print a message on a line of its own. A progress line that is being
+    /// rewritten in place is ended first, and stays on the terminal.
+    ///
+    /// A message that cannot be written is not an error of the session:
+    /// the terminal has gone, and the session goes on to its end.
+    pub fn say(&mut self, message: &str) {
+        if self.open_line.take().is_some() {
+            let _ = writeln!(self.out);
+        }
+        let _ = writeln!(self.out, "{message}");
+        let _ = self.out.flush();
+    }
+
+    /// Show the scan's progress as of `now`.
+    pub fn progress(&mut self, p: &EnrollmentProgressV3, now: Instant) {
+        let text = progress_text(p);
+        if self.in_place {
+            let width = text.chars().count();
+            // Blank what is left of a longer line before this one.
+            let rest = self
+                .open_line
+                .map_or(0, |before| before.saturating_sub(width));
+            let _ = write!(self.out, "\r{text}{}", " ".repeat(rest));
+            self.open_line = Some(width);
+        } else {
+            let instruction = instruction_for(&p.guidance);
+            let due = match self.last_sparse {
+                None => true,
+                Some((said, when)) => {
+                    said != instruction || now.duration_since(when) >= SPARSE_PROGRESS_EVERY
+                }
+            };
+            if !due {
+                return;
+            }
+            let _ = writeln!(self.out, "{text}");
+            self.last_sparse = Some((instruction, now));
+        }
+        let _ = self.out.flush();
+    }
 }
 
 /// Outcome of a v3 enrollment session. Distinct from `ExitCode` so the driver
@@ -802,35 +1062,57 @@ impl V3Outcome {
     }
 }
 
-/// Read one line from `reader`; return true if a line was read (i.e. the
-/// reader is not at EOF). Used as the "press Enter to stop" trigger — a full
-/// line read keeps line-buffered test input aligned with `read_choice`.
-fn read_any_key<R: BufRead>(reader: &mut R) -> bool {
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap_or(0) > 0
+/// Whether `fd` is a terminal.
+fn is_tty(fd: std::os::fd::RawFd) -> bool {
+    #[cfg(unix)]
+    {
+        isatty(fd).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fd;
+        false
+    }
 }
 
 /// Check whether stdin is a TTY. When stdin is not a TTY (piped, redirected,
 /// or closed), the SIGINT handler defaults to Discard (fail-closed) rather
 /// than prompting the operator (USA-15).
 fn stdin_is_tty() -> bool {
-    #[cfg(unix)]
-    {
-        isatty(nix::libc::STDIN_FILENO).unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    is_tty(nix::libc::STDIN_FILENO)
 }
 
-/// Drive the v3 continuous enrollment lifecycle.
+/// Whether the progress line can be rewritten in place.
+fn stderr_is_tty() -> bool {
+    is_tty(nix::libc::STDERR_FILENO)
+}
+
+/// Why the driver stopped watching a scan.
+enum Watched {
+    /// The operator pressed Enter: stop the scan and review it.
+    EnterPressed,
+    /// The daemon says the scan is stopped. Nobody here asked for that: it
+    /// was not being followed for a while, or the camera went away.
+    StoppedByDaemon,
+    /// Ctrl+C.
+    Interrupted,
+    /// The daemon could not be asked.
+    Failed(EnrollmentError),
+}
+
+/// What the operator chose to do with a stopped scan.
+enum Choice {
+    Saved,
+    Discarded,
+    /// The scan is capturing again.
+    Resumed,
+}
+
+/// Drive the v3 continuous enrollment lifecycle on standard error.
 ///
-/// Flow: start → poll progress until the operator signals stop (via keypress
-/// on `keypress_reader` or by setting `cancel_flag`) → stop → review →
-/// prompt Save/Resume/Discard → commit / resume / cancel. SIGINT (or any
-/// external setting of `cancel_flag`) during capture calls `cancel` and
-/// exits cleanly.
+/// Flow: start → watch the scan until the operator presses Enter, the daemon
+/// stops it, or Ctrl+C sets `cancel_flag` → stop → review → prompt
+/// Save/Resume/Discard → commit / resume / cancel.
 ///
 /// Returns [`V3Outcome::Saved`] on a successful commit,
 /// [`V3Outcome::Discarded`] on operator discard / SIGINT / error fail-closed,
@@ -839,211 +1121,265 @@ pub fn run_v3_session<S, K>(
     service: &S,
     uid: u32,
     name: &str,
-    keypress_reader: &mut K,
+    keys: &mut K,
     cancel_flag: &Arc<AtomicBool>,
 ) -> V3Outcome
 where
     S: EnrollmentServiceV3,
-    K: BufRead,
+    K: Keys,
+{
+    run_v3_session_on(service, uid, name, keys, cancel_flag, &mut Screen::stderr())
+}
+
+/// [`run_v3_session`], talking to the operator on `screen`.
+///
+/// Every call to the daemon is made from here, one after another: the polls
+/// that keep the scan watched are never under way while another step of the
+/// session is.
+pub fn run_v3_session_on<S, K, W>(
+    service: &S,
+    uid: u32,
+    name: &str,
+    keys: &mut K,
+    cancel_flag: &Arc<AtomicBool>,
+    screen: &mut Screen<W>,
+) -> V3Outcome
+where
+    S: EnrollmentServiceV3,
+    K: Keys,
+    W: Write,
 {
     let session = match service.start(uid, name) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("error: {e}");
+            screen.say(&format!("error: {e}"));
             return V3Outcome::Failed;
         }
     };
-    eprintln!("enrollment session {session} started for uid={uid} ({name})");
-    eprintln!("press Enter to stop and review; Ctrl+C to discard");
+    screen.say(&format!(
+        "enrollment session {session} started for uid={uid} ({name})"
+    ));
+    screen.say("press Enter to stop and review; Ctrl+C to discard");
 
-    let mut last_poll: Option<Instant> = None;
-    let mut sigint_during_capture = false;
     loop {
-        if cancel_flag.load(Ordering::SeqCst) {
-            // SIGINT received: flag it and break to the stop+review flow
-            // (USA-15: stop+review+prompt Save/Discard, or auto-Discard if non-TTY).
-            sigint_during_capture = true;
-            break;
-        }
-        let should_poll = last_poll
-            .map(|t| t.elapsed() >= POLL_PROGRESS_INTERVAL)
-            .unwrap_or(true);
-        if should_poll {
-            match service.poll_progress(&session) {
-                Ok(Some(p)) => print_progress(&p),
-                Ok(None) => {}
-                Err(EnrollmentError::MalformedTuple(m)) => {
-                    eprintln!("\nerror: {m}");
-                    return cancel_and_exit(service, &session);
-                }
-                Err(e) => {
-                    eprintln!("\nerror: {e}");
-                    return cancel_and_exit(service, &session);
+        match watch_capture(service, &session, keys, cancel_flag, screen) {
+            Watched::EnterPressed => {
+                if let Err(e) = service.stop(&session) {
+                    screen.say(&format!("error: {e}"));
+                    return cancel_and_exit(service, &session, screen);
                 }
             }
-            last_poll = Some(Instant::now());
+            // Nothing to stop: it is stopped. Waiting for an Enter here
+            // would be waiting to stop a scan that is not running.
+            Watched::StoppedByDaemon => {
+                screen.say(
+                    "the scan was paused: the daemon switched the camera off, because \
+                     the scan was not being followed or the camera went away.",
+                );
+                screen.say("nothing is lost. Resume the scan, or save or discard it.");
+            }
+            // SIGINT during capture: stop+review+prompt Save/Discard, or
+            // discard if nobody is there to ask (USA-15).
+            Watched::Interrupted => {
+                screen.say("interrupted; stopping and reviewing...");
+                return handle_sigint_interrupt(service, &session, keys, cancel_flag, screen);
+            }
+            Watched::Failed(e) => {
+                screen.say(&format!("error: {e}"));
+                return cancel_and_exit(service, &session, screen);
+            }
         }
-        if read_any_key(keypress_reader) {
-            break;
+
+        let review = match service.review(&session) {
+            Ok(r) => r,
+            Err(e) => {
+                screen.say(&format!("error: {e}"));
+                return cancel_and_exit(service, &session, screen);
+            }
+        };
+        screen.say(&review_text(&review));
+        if !review.ready_to_save {
+            screen.say("daemon reports not ready to save; resume to capture more, or discard.");
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
 
-    // SIGINT during capture: stop+review+prompt Save/Discard (or auto-Discard
-    // if stdin is not a TTY). Normal stop (Enter key) follows the same path
-    // but with the three-way Save/Resume/Discard prompt.
-    if sigint_during_capture {
-        eprintln!("\ninterrupted; stopping and reviewing...");
-        return handle_sigint_interrupt(service, &session, keypress_reader);
-    }
-
-    if cancel_flag.load(Ordering::SeqCst) {
-        return cancel_and_exit(service, &session);
-    }
-
-    if let Err(e) = service.stop(&session) {
-        eprintln!("\nerror: {e}");
-        return cancel_and_exit(service, &session);
-    }
-    let review = match service.review(&session) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("\nerror: {e}");
-            return cancel_and_exit(service, &session);
-        }
-    };
-    print_review(&review);
-
-    if !review.ready_to_save {
-        eprintln!("daemon reports not ready to save; resume to capture more, or discard.");
-    }
-
-    loop {
-        eprintln!("choose: [S]ave / [R]esume / [D]iscard");
-        match read_choice(keypress_reader) {
-            Some('S') => match service.commit(&session) {
-                Ok(profile_id) => {
-                    eprintln!("Profile saved: {profile_id}");
-                    return V3Outcome::Saved;
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return cancel_and_exit(service, &session);
-                }
-            },
-            Some('R') => match service.resume(&session) {
-                Ok(()) => {
-                    eprintln!("resuming capture; press Enter to stop and review");
-                    return capture_loop(service, &session, keypress_reader, cancel_flag);
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    return cancel_and_exit(service, &session);
-                }
-            },
-            Some('D') | None => return cancel_and_exit(service, &session),
-            Some(_) => continue,
+        match choose(service, &session, keys, cancel_flag, screen) {
+            Choice::Saved => return V3Outcome::Saved,
+            Choice::Discarded => return V3Outcome::Discarded,
+            Choice::Resumed => {
+                screen.say("resuming capture; press Enter to stop and review");
+            }
         }
     }
 }
 
-fn capture_loop<S, K>(
+/// Watch a capturing scan until something ends the watching.
+///
+/// The daemon is asked for the progress every [`Screen::polling_every`]
+/// (400 ms unless a test says otherwise), the first time at once, and that
+/// asking is what keeps the daemon from stopping the scan as unwatched
+/// (issue #57). Between two polls the operator is waited for, never for
+/// longer than until the next poll is due, and never for longer than
+/// [`KEY_WAIT`] without a look at the interrupt flag.
+///
+/// With no input to wait for (stdin closed or redirected) the scan is
+/// watched until Ctrl+C or until the daemon stops it.
+fn watch_capture<S, K, W>(
     service: &S,
     session: &str,
-    keypress_reader: &mut K,
+    keys: &mut K,
     cancel_flag: &Arc<AtomicBool>,
-) -> V3Outcome
+    screen: &mut Screen<W>,
+) -> Watched
 where
     S: EnrollmentServiceV3,
-    K: BufRead,
+    K: Keys,
+    W: Write,
 {
-    let mut last_poll: Option<Instant> = None;
+    let mut next_poll = Instant::now();
     loop {
         if cancel_flag.load(Ordering::SeqCst) {
-            return cancel_and_exit(service, session);
+            return Watched::Interrupted;
         }
-        let should_poll = last_poll
-            .map(|t| t.elapsed() >= POLL_PROGRESS_INTERVAL)
-            .unwrap_or(true);
-        if should_poll {
+        let asked = Instant::now();
+        if asked >= next_poll {
             match service.poll_progress(session) {
-                Ok(Some(p)) => print_progress(&p),
+                Ok(Some(p)) if p.phase == "stopped" => return Watched::StoppedByDaemon,
+                Ok(Some(p)) => screen.progress(&p, Instant::now()),
                 Ok(None) => {}
-                Err(e) => {
-                    eprintln!("\nerror: {e}");
-                    return cancel_and_exit(service, session);
-                }
+                Err(e) => return Watched::Failed(e),
             }
-            last_poll = Some(Instant::now());
+            // From when this poll was asked, not from when it was answered:
+            // a slow answer must not stretch the time to the next question.
+            next_poll = asked + screen.poll_every;
         }
-        if read_any_key(keypress_reader) {
-            break;
+        let wait = next_poll
+            .saturating_duration_since(Instant::now())
+            .min(KEY_WAIT);
+        match keys.line_within(wait) {
+            Typed::Line(_) => return Watched::EnterPressed,
+            Typed::Nothing => {}
+            Typed::Closed => std::thread::sleep(wait),
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    if cancel_flag.load(Ordering::SeqCst) {
-        return cancel_and_exit(service, session);
-    }
-    if let Err(e) = service.stop(session) {
-        eprintln!("\nerror: {e}");
-        return cancel_and_exit(service, session);
-    }
-    let review = match service.review(session) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("\nerror: {e}");
-            return cancel_and_exit(service, session);
-        }
-    };
-    print_review(&review);
+}
+
+/// Wait for the operator's answer to a question: the first character of the
+/// line they enter, in upper case. A blank line is `' '`, which is no
+/// answer, so the question is asked again: an Enter too many must not
+/// discard a scan. `None` when no answer can come any more: the input has
+/// ended, or Ctrl+C was pressed.
+fn read_choice<K: Keys>(keys: &mut K, cancel_flag: &Arc<AtomicBool>) -> Option<char> {
     loop {
-        eprintln!("choose: [S]ave / [R]esume / [D]iscard");
-        match read_choice(keypress_reader) {
+        if cancel_flag.load(Ordering::SeqCst) {
+            return None;
+        }
+        match keys.line_within(KEY_WAIT) {
+            Typed::Line(line) => {
+                return Some(
+                    line.trim()
+                        .chars()
+                        .next()
+                        .map_or(' ', |c| c.to_ascii_uppercase()),
+                )
+            }
+            Typed::Nothing => {}
+            Typed::Closed => return None,
+        }
+    }
+}
+
+/// Ask what to do with the stopped scan, and do it. The scan is not
+/// capturing here, so there is nothing to keep watched while the operator
+/// thinks.
+fn choose<S, K, W>(
+    service: &S,
+    session: &str,
+    keys: &mut K,
+    cancel_flag: &Arc<AtomicBool>,
+    screen: &mut Screen<W>,
+) -> Choice
+where
+    S: EnrollmentServiceV3,
+    K: Keys,
+    W: Write,
+{
+    loop {
+        screen.say("choose: [S]ave / [R]esume / [D]iscard");
+        match read_choice(keys, cancel_flag) {
             Some('S') => match service.commit(session) {
                 Ok(profile_id) => {
-                    eprintln!("Profile saved: {profile_id}");
-                    return V3Outcome::Saved;
+                    screen.say(&format!("Profile saved: {profile_id}"));
+                    return Choice::Saved;
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
-                    return cancel_and_exit(service, session);
+                    screen.say(&format!("error: {e}"));
+                    cancel_and_exit(service, session, screen);
+                    return Choice::Discarded;
                 }
             },
             Some('R') => match service.resume(session) {
-                Ok(()) => {
-                    eprintln!("resuming capture; press Enter to stop and review");
-                    return capture_loop(service, session, keypress_reader, cancel_flag);
+                Ok(()) => return Choice::Resumed,
+                // Resume was refused because something else has the camera.
+                // A stopped scan has given the camera up, so a face login can
+                // have taken it meanwhile. The daemon keeps the session,
+                // stopped and reviewable, and the same Resume works once the
+                // camera is free: nothing is discarded, the choice is asked
+                // for again.
+                Err(EnrollmentError::CameraBusy(_)) => {
+                    screen.say(
+                        "the camera is busy: something else is using it, a face login \
+                         for example.",
+                    );
+                    screen
+                        .say("the scan is kept. Resume again in a moment, or save or discard it.");
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
-                    return cancel_and_exit(service, session);
+                    screen.say(&format!("error: {e}"));
+                    cancel_and_exit(service, session, screen);
+                    return Choice::Discarded;
                 }
             },
-            Some('D') | None => return cancel_and_exit(service, session),
-            Some(_) => continue,
+            // Discard, Ctrl+C, or nobody there to answer.
+            Some('D') | None => {
+                cancel_and_exit(service, session, screen);
+                return Choice::Discarded;
+            }
+            Some(_) => {}
         }
     }
 }
 
-fn cancel_and_exit<S: EnrollmentServiceV3>(service: &S, session: &str) -> V3Outcome {
+fn cancel_and_exit<S: EnrollmentServiceV3, W: Write>(
+    service: &S,
+    session: &str,
+    screen: &mut Screen<W>,
+) -> V3Outcome {
     let _ = service.cancel(session);
-    eprintln!("Enrollment discarded");
+    screen.say("Enrollment discarded");
     V3Outcome::Discarded
 }
 
 /// Handle SIGINT interrupt during capture (USA-15): stop the session, review
 /// the captured frames, print the review summary, and prompt Save/Discard.
-/// When stdin is not a TTY (piped/redirected/closed), defaults to Discard
-/// (fail-closed — lose the enrollment rather than silently saving unreviewed
-/// frames).
-fn handle_sigint_interrupt<S, K>(service: &S, session: &str, keypress_reader: &mut K) -> V3Outcome
+/// When nobody is there to ask (stdin is not a TTY: piped, redirected or
+/// closed), defaults to Discard (fail-closed — lose the enrollment rather
+/// than silently saving unreviewed frames). A second Ctrl+C at the prompt
+/// discards as well.
+fn handle_sigint_interrupt<S, K, W>(
+    service: &S,
+    session: &str,
+    keys: &mut K,
+    cancel_flag: &Arc<AtomicBool>,
+    screen: &mut Screen<W>,
+) -> V3Outcome
 where
     S: EnrollmentServiceV3,
-    K: BufRead,
+    K: Keys,
+    W: Write,
 {
     // Stop the session.
     if let Err(e) = service.stop(session) {
-        eprintln!("stop failed: {e}");
+        screen.say(&format!("stop failed: {e}"));
         let _ = service.cancel(session);
         return V3Outcome::Discarded;
     }
@@ -1051,43 +1387,72 @@ where
     let review = match service.review(session) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("review failed: {e}");
+            screen.say(&format!("review failed: {e}"));
             let _ = service.cancel(session);
             return V3Outcome::Discarded;
         }
     };
-    print_review(&review);
+    screen.say(&review_text(&review));
 
     // If stdin is not a TTY, default to Discard (fail-closed).
-    if !stdin_is_tty() {
-        eprintln!("stdin is not a TTY; discarding (fail-closed)");
+    if !keys.is_interactive() {
+        screen.say("stdin is not a TTY; discarding (fail-closed)");
         let _ = service.cancel(session);
         return V3Outcome::Discarded;
     }
 
+    // The interrupt that led here has been acted on. From now on the flag
+    // means a second one, which is an answer: discard.
+    cancel_flag.store(false, Ordering::SeqCst);
+
     // Prompt Save/Discard (binary choice; no Resume after SIGINT).
     loop {
-        eprintln!("choose: [S]ave / [D]iscard");
-        match read_choice(keypress_reader) {
+        screen.say("choose: [S]ave / [D]iscard");
+        match read_choice(keys, cancel_flag) {
             Some('S') => match service.commit(session) {
                 Ok(profile_id) => {
-                    eprintln!("Profile saved: {profile_id}");
+                    screen.say(&format!("Profile saved: {profile_id}"));
                     return V3Outcome::Saved;
                 }
                 Err(e) => {
-                    eprintln!("error: {e}");
+                    screen.say(&format!("error: {e}"));
                     let _ = service.cancel(session);
                     return V3Outcome::Discarded;
                 }
             },
-            Some('D') | None => {
-                let _ = service.cancel(session);
-                eprintln!("Enrollment discarded");
-                return V3Outcome::Discarded;
-            }
-            Some(_) => continue,
+            Some('D') | None => return cancel_and_exit(service, session, screen),
+            Some(_) => {}
         }
     }
+}
+
+/// What `namtor-cli enroll` does once it knows whom to enroll and has a
+/// connection to the bus: the daemon's enrollment service on that
+/// connection, with the unlock in front of the start (issue #50), driven as
+/// one session.
+///
+/// Split from the command so that everything but the choice of bus can be
+/// run against a private one.
+pub fn enroll_over<K, W>(
+    conn: &zbus::blocking::Connection,
+    uid: u32,
+    name: &str,
+    keys: &mut K,
+    cancel_flag: &Arc<AtomicBool>,
+    screen: &mut Screen<W>,
+) -> V3Outcome
+where
+    K: Keys,
+    W: Write,
+{
+    let service = match DbusEnrollmentServiceV3::on(conn) {
+        Ok(service) => service.unlocking(),
+        Err(e) => {
+            screen.say(&format!("error: {e}"));
+            return V3Outcome::Failed;
+        }
+    };
+    run_v3_session_on(&service, uid, name, keys, cancel_flag, screen)
 }
 
 /// Install a SIGINT handler that sets `cancel_flag` on the first signal.
@@ -1121,8 +1486,13 @@ impl DbusEnrollmentServiceV3 {
     pub fn connect() -> Result<Self, EnrollmentError> {
         let conn = zbus::blocking::Connection::system()
             .map_err(|e| EnrollmentError::Transport(e.to_string()))?;
+        Self::on(&conn)
+    }
+
+    /// The rest of [`Self::connect`], on a bus connection the caller made.
+    pub fn on(conn: &zbus::blocking::Connection) -> Result<Self, EnrollmentError> {
         let proxy = zbus::blocking::Proxy::new(
-            &conn,
+            conn,
             MANAGER3_BUS_NAME,
             MANAGER3_OBJECT_PATH,
             MANAGER3_INTERFACE,
@@ -1131,7 +1501,17 @@ impl DbusEnrollmentServiceV3 {
         Ok(Self { proxy })
     }
 
+    /// This service with the daemon's unlock in front of the start of an
+    /// enrollment, asked for on the connection the session runs on.
+    pub fn unlocking(self) -> Unlocking<Self, BusUnlock> {
+        let gate = BusUnlock::on(self.proxy.connection());
+        Unlocking::new(self, gate)
+    }
+
     fn classify_error(e: zbus::Error) -> EnrollmentError {
+        if crate::unlock::is_challenge(&e) {
+            return EnrollmentError::Challenge(e.to_string());
+        }
         let msg = e.to_string();
         match e {
             zbus::Error::FDO(boxed) => match *boxed {
@@ -1729,11 +2109,71 @@ mod v3_tests {
         review_result: Result<EnrollmentReviewV3, EnrollmentError>,
         commit_result: Result<String, EnrollmentError>,
         fail_review_with_malformed: bool,
+        /// While set, the daemon challenges every call: a normal user who
+        /// has not unlocked, or a daemon restarted in the middle of a
+        /// session. A gate that says yes clears it.
+        locked: Arc<AtomicBool>,
+        /// How many times `resume` is still refused because something else
+        /// has the camera. The session stays stopped meanwhile.
+        busy_resumes: Mutex<u32>,
+        /// The capture, as the daemon keeps it.
+        scan: Mutex<FakeScan>,
+        /// A step of the session is being answered. A second one that
+        /// arrives meanwhile is two steps at once, which the daemon must
+        /// never be shown.
+        in_a_step: AtomicBool,
+        overlapping_steps: AtomicBool,
+    }
+
+    /// The daemon's side of a scan, as far as the driver can tell.
+    struct FakeScan {
+        capturing: bool,
+        /// When the session was last asked about. Since #57 the daemon stops
+        /// the capture of a session nobody has asked about for a while.
+        last_asked: Instant,
+        /// How long that while is; `None` for a fake that never stops one.
+        unwatched_limit: Option<Duration>,
+        /// How often the capture was stopped for being unwatched.
+        stopped_unwatched: u32,
+        polls: u32,
+        /// Polls answered while the scan was capturing.
+        polls_while_capturing: u32,
+        /// After that many of those the capture stops by itself, once.
+        stops_itself_after: Option<u32>,
+        /// When each poll arrived.
+        poll_times: Vec<Instant>,
+        /// Whether a poll with nothing queued has something new all the
+        /// same, as a camera that is running has.
+        measuring: bool,
+    }
+
+    /// One step of the session being answered; see `in_a_step`.
+    struct Step<'a>(&'a FakeEnrollmentServiceV3);
+
+    impl Drop for Step<'_> {
+        fn drop(&mut self) {
+            self.0.in_a_step.store(false, Ordering::SeqCst);
+        }
     }
 
     impl FakeEnrollmentServiceV3 {
         fn new() -> Self {
             Self {
+                scan: Mutex::new(FakeScan {
+                    capturing: false,
+                    last_asked: Instant::now(),
+                    unwatched_limit: None,
+                    stopped_unwatched: 0,
+                    polls: 0,
+                    polls_while_capturing: 0,
+                    stops_itself_after: None,
+                    poll_times: Vec::new(),
+                    measuring: false,
+                }),
+                in_a_step: AtomicBool::new(false),
+                overlapping_steps: AtomicBool::new(false),
+                busy_resumes: Mutex::new(0),
+                locked: Arc::new(AtomicBool::new(false)),
                 calls: Arc::new(Mutex::new(Vec::new())),
                 progress_queue: Arc::new(Mutex::new(Vec::new())),
                 review_result: Ok(EnrollmentReviewV3 {
@@ -1756,23 +2196,122 @@ mod v3_tests {
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
         }
+
+        /// The password dialog, answered as `answer` says. It writes into
+        /// this service's call log.
+        fn gate(&self, answer: Result<(), UnlockFailure>) -> crate::unlock::FakeGate {
+            crate::unlock::FakeGate {
+                calls: Arc::clone(&self.calls),
+                locked: Arc::clone(&self.locked),
+                answer,
+            }
+        }
+
+        fn challenged(&self) -> Result<(), EnrollmentError> {
+            if self.locked.load(Ordering::SeqCst) {
+                Err(EnrollmentError::Challenge(
+                    "org.namtor.Error.Challenge: org.namtor.manage".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+
+        /// A daemon that stops the capture of a session it has not been
+        /// asked about for `limit`, as the real one does after 5 s (#57).
+        fn stopping_unwatched_after(self, limit: Duration) -> Self {
+            self.scan.lock().unwrap().unwatched_limit = Some(limit);
+            self
+        }
+
+        /// How often the daemon stopped the capture because nobody was
+        /// asking about it.
+        fn stopped_unwatched(&self) -> u32 {
+            self.scan.lock().unwrap().stopped_unwatched
+        }
+
+        /// A daemon whose scan measures something new between any two
+        /// polls: more views, better numbers.
+        fn measuring(self) -> Self {
+            self.scan.lock().unwrap().measuring = true;
+            self
+        }
+
+        /// How many progress polls the daemon has answered.
+        fn polls(&self) -> u32 {
+            self.scan.lock().unwrap().polls
+        }
+
+        /// The time from each poll to the next.
+        fn gaps_between_polls(&self) -> Vec<Duration> {
+            let scan = self.scan.lock().unwrap();
+            scan.poll_times
+                .windows(2)
+                .map(|pair| pair[1].duration_since(pair[0]))
+                .collect()
+        }
+
+        /// Whether two steps of the session were ever under way at once.
+        fn saw_overlapping_steps(&self) -> bool {
+            self.overlapping_steps.load(Ordering::SeqCst)
+        }
+
+        /// A daemon that stops the capture by itself after it has answered
+        /// `polls` polls of it, once: the camera went away, or the scan was
+        /// taken for unwatched.
+        fn stopping_by_itself_after(self, polls: u32) -> Self {
+            self.scan.lock().unwrap().stops_itself_after = Some(polls);
+            self
+        }
+
+        /// Enter a step of the session: note it in the log, notice a step
+        /// that overlaps another, and let the daemon's own clock run.
+        fn step(&self, what: String) -> Step<'_> {
+            self.calls.lock().unwrap().push(what);
+            if self.in_a_step.swap(true, Ordering::SeqCst) {
+                self.overlapping_steps.store(true, Ordering::SeqCst);
+            }
+            let mut scan = self.scan.lock().unwrap();
+            if let Some(limit) = scan.unwatched_limit {
+                if scan.capturing && scan.last_asked.elapsed() > limit {
+                    scan.capturing = false;
+                    scan.stopped_unwatched += 1;
+                }
+            }
+            Step(self)
+        }
     }
 
     impl EnrollmentServiceV3 for FakeEnrollmentServiceV3 {
         fn start(&self, _uid: u32, _name: &str) -> Result<String, EnrollmentError> {
-            self.calls.lock().unwrap().push("start".into());
+            let _step = self.step("start".into());
+            self.challenged()?;
+            let mut scan = self.scan.lock().unwrap();
+            scan.capturing = true;
+            scan.last_asked = Instant::now();
             Ok("sess-1".to_string())
         }
         fn stop(&self, _session: &str) -> Result<(), EnrollmentError> {
-            self.calls.lock().unwrap().push("stop".into());
+            let _step = self.step("stop".into());
+            self.scan.lock().unwrap().capturing = false;
             Ok(())
         }
         fn resume(&self, _session: &str) -> Result<(), EnrollmentError> {
-            self.calls.lock().unwrap().push("resume".into());
+            let _step = self.step("resume".into());
+            let mut busy = self.busy_resumes.lock().unwrap();
+            if *busy > 0 {
+                *busy -= 1;
+                return Err(EnrollmentError::CameraBusy(
+                    "a face login is using the camera".into(),
+                ));
+            }
+            let mut scan = self.scan.lock().unwrap();
+            scan.capturing = true;
+            scan.last_asked = Instant::now();
             Ok(())
         }
         fn review(&self, _session: &str) -> Result<EnrollmentReviewV3, EnrollmentError> {
-            self.calls.lock().unwrap().push("review".into());
+            let _step = self.step("review".into());
             if self.fail_review_with_malformed {
                 Err(EnrollmentError::MalformedTuple(
                     "field `quality_percent` missing".into(),
@@ -1782,23 +2321,982 @@ mod v3_tests {
             }
         }
         fn commit(&self, _session: &str) -> Result<String, EnrollmentError> {
-            self.calls.lock().unwrap().push("commit".into());
+            let _step = self.step("commit".into());
             self.commit_result.clone()
         }
         fn cancel(&self, _session: &str) -> Result<(), EnrollmentError> {
-            self.calls.lock().unwrap().push("cancel".into());
+            let _step = self.step("cancel".into());
+            self.scan.lock().unwrap().capturing = false;
             Ok(())
+        }
+        /// A capturing session answers with what is queued, if anything. A
+        /// stopped one says so at every poll, whoever stopped it (#57).
+        fn poll_progress(
+            &self,
+            session: &str,
+        ) -> Result<Option<EnrollmentProgressV3>, EnrollmentError> {
+            let _step = self.step(format!("poll_progress:{session}"));
+            self.challenged()?;
+            let mut scan = self.scan.lock().unwrap();
+            scan.polls += 1;
+            scan.poll_times.push(Instant::now());
+            if scan.capturing && scan.stops_itself_after == Some(scan.polls_while_capturing) {
+                scan.capturing = false;
+                scan.stops_itself_after = None;
+            }
+            if !scan.capturing {
+                return Ok(Some(progress(session, "stopped")));
+            }
+            scan.polls_while_capturing += 1;
+            scan.last_asked = Instant::now();
+            let queued = self.progress_queue.lock().unwrap().pop();
+            if queued.is_none() && scan.measuring {
+                let n = scan.polls_while_capturing;
+                return Ok(Some(EnrollmentProgressV3 {
+                    frames_seen: n * 12,
+                    frames_accepted: n * 9,
+                    frames_rejected: n * 3,
+                    quality_percent: (50 + n * 3).min(100),
+                    diversity_percent: (n * 10).min(100),
+                    // What to do changes now and then, not at every poll.
+                    guidance: if (n / 6).is_multiple_of(2) {
+                        "insufficient_pose".into()
+                    } else {
+                        "looking_good".into()
+                    },
+                    ..progress(session, "capturing")
+                }));
+            }
+            Ok(queued)
+        }
+    }
+
+    /// Input that is not there yet: the operator's lines arrive after
+    /// `delay`, and a read blocks until then, as a read from a terminal
+    /// blocks until Enter.
+    struct LinesAfter {
+        delay: Option<Duration>,
+        lines: Cursor<Vec<u8>>,
+    }
+
+    impl LinesAfter {
+        fn new(delay: Duration, lines: &[u8]) -> BufReader<Self> {
+            BufReader::new(Self {
+                delay: Some(delay),
+                lines: Cursor::new(lines.to_vec()),
+            })
+        }
+    }
+
+    impl std::io::Read for LinesAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(delay) = self.delay.take() {
+                std::thread::sleep(delay);
+            }
+            self.lines.read(buf)
+        }
+    }
+
+    /// The operator's lines, all there from the start: every wait for a line
+    /// gets the next one at once, and `Closed` when they are used up. What
+    /// the driver's tests script a session with.
+    struct Script {
+        lines: std::collections::VecDeque<String>,
+        interactive: bool,
+    }
+
+    /// A script of lines, read by nobody at a terminal.
+    fn keys(script: &[u8]) -> Script {
+        Script {
+            lines: String::from_utf8_lossy(script)
+                .split_inclusive('\n')
+                .map(str::to_string)
+                .collect(),
+            interactive: false,
+        }
+    }
+
+    impl Script {
+        /// The same lines, typed by somebody at a terminal.
+        fn at_a_terminal(mut self) -> Self {
+            self.interactive = true;
+            self
+        }
+    }
+
+    impl Keys for Script {
+        fn line_within(&mut self, _wait: Duration) -> Typed {
+            self.lines.pop_front().map_or(Typed::Closed, Typed::Line)
+        }
+
+        fn is_interactive(&self) -> bool {
+            self.interactive
+        }
+    }
+
+    /// A screen that keeps what was written to it, as a file would.
+    fn log() -> Screen<Vec<u8>> {
+        Screen::new(Vec::new(), false)
+    }
+
+    fn written<W: Write + AsRef<[u8]>>(screen: &Screen<W>) -> String {
+        String::from_utf8_lossy(screen.out.as_ref()).into_owned()
+    }
+
+    // --- issue #70: a scan stays watched while the operator is waited for ----
+
+    /// The daemon stops the capture of a scan it has not been asked about
+    /// for 5 s (#57). The driver polled once and then sat in a blocking read
+    /// of stdin until Enter, so a scan from a terminal was stopped by the
+    /// daemon after five seconds whatever the operator did, and the one
+    /// progress line never changed.
+    ///
+    /// Here the daemon's limit is one second and the operator takes 2.5 s
+    /// over pressing Enter, on an input whose read blocks until then. The
+    /// driver runs at the pace it has for real.
+    #[test]
+    fn enroll_v3_keeps_the_scan_watched_while_it_waits_for_enter() {
+        const LIMIT: Duration = Duration::from_millis(1000);
+        const OPERATOR: Duration = Duration::from_millis(2500);
+
+        let svc = FakeEnrollmentServiceV3::new()
+            .stopping_unwatched_after(LIMIT)
+            .measuring();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Enter after 2.5 s, then save. Read as the terminal is: on a thread.
+        let mut input =
+            LineKeys::spawn(LinesAfter::new(OPERATOR, b"\nS\n"), false).expect("keys thread");
+        let mut screen = log();
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        assert_eq!(
+            svc.stopped_unwatched(),
+            0,
+            "the daemon stopped the scan because nobody was asking about it; \
+             it was polled {} time(s) in {OPERATOR:?}",
+            svc.polls()
+        );
+        assert_eq!(exit, V3Outcome::Saved, "{:?}", svc.calls());
+        // Asked about throughout, and never two steps at once.
+        let gaps = svc.gaps_between_polls();
+        assert!(
+            gaps.len() >= 4,
+            "polled {} time(s) in {OPERATOR:?}",
+            svc.polls()
+        );
+        let mut sorted = gaps.clone();
+        sorted.sort();
+        assert!(
+            sorted[sorted.len() / 2] <= Duration::from_millis(500),
+            "polls are due at least every 500 ms, they came {gaps:?} apart"
+        );
+        assert!(
+            sorted[sorted.len() - 1] < LIMIT,
+            "a gap as long as the daemon's limit: {gaps:?}"
+        );
+        assert!(!svc.saw_overlapping_steps());
+        // And what the polls brought was shown: more than one line of it.
+        let shown = written(&screen);
+        let progress_lines = shown.lines().filter(|l| l.contains("views kept")).count();
+        assert!(progress_lines >= 1, "{shown}");
+    }
+
+    /// The pace is a property of the constants, whatever a loaded machine
+    /// makes of one run: a poll is due every `POLL_PROGRESS_INTERVAL`, and
+    /// the driver looks whether one is due at least every `KEY_WAIT`.
+    #[test]
+    fn a_poll_is_never_due_later_than_half_a_second_after_the_last() {
+        assert!(POLL_PROGRESS_INTERVAL + KEY_WAIT <= Duration::from_millis(500));
+        assert_eq!(log().poll_every, POLL_PROGRESS_INTERVAL);
+    }
+
+    /// The driver of these tests, on a screen that keeps what is written to
+    /// it. Shadows the one that writes to standard error, which is not this
+    /// test binary's to write to.
+    fn run_v3_session<S, K>(
+        service: &S,
+        uid: u32,
+        name: &str,
+        keys: &mut K,
+        cancel_flag: &Arc<AtomicBool>,
+    ) -> V3Outcome
+    where
+        S: EnrollmentServiceV3,
+        K: Keys,
+    {
+        run_v3_session_on(service, uid, name, keys, cancel_flag, &mut log())
+    }
+
+    /// The pace of the tests that run against a clock: a poll every 20 ms.
+    const QUICK: Duration = Duration::from_millis(20);
+
+    /// What the operator types, each line after a pause of its own. A read
+    /// blocks for the pause, as a read of a terminal blocks until Enter;
+    /// after the last line the input stays open and silent.
+    struct TypedLater {
+        lines: std::collections::VecDeque<(Duration, Vec<u8>)>,
+    }
+
+    fn typed_later(lines: &[(u64, &str)], at_a_terminal: bool) -> LineKeys {
+        let reader = TypedLater {
+            lines: lines
+                .iter()
+                .map(|(ms, line)| (Duration::from_millis(*ms), line.as_bytes().to_vec()))
+                .collect(),
+        };
+        LineKeys::spawn(BufReader::new(reader), at_a_terminal).expect("keys thread")
+    }
+
+    impl std::io::Read for TypedLater {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match self.lines.pop_front() {
+                Some((pause, line)) => {
+                    std::thread::sleep(pause);
+                    buf[..line.len()].copy_from_slice(&line);
+                    Ok(line.len())
+                }
+                // Nobody types any more, and nobody has closed the input.
+                None => {
+                    std::thread::sleep(Duration::from_secs(30));
+                    Ok(0)
+                }
+            }
+        }
+    }
+
+    /// Set the interrupt flag after `after`, as Ctrl+C does.
+    fn interrupt_after(cancel: &Arc<AtomicBool>, after: Duration) {
+        let cancel = Arc::clone(cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            cancel.store(true, Ordering::SeqCst);
+        });
+    }
+
+    // --- issue #70: what the polls bring is shown -----------------------------
+
+    /// The line says the four things somebody scanning their face needs:
+    /// how many views were kept, how good the camera's view is, how many
+    /// angles are covered, and what to do now — in words, not the daemon's
+    /// token.
+    #[test]
+    fn the_progress_line_says_what_was_kept_how_good_it_is_and_what_to_do() {
+        let line = progress_text(&EnrollmentProgressV3 {
+            frames_seen: 160,
+            frames_accepted: 120,
+            frames_rejected: 40,
+            quality_percent: 71,
+            diversity_percent: 35,
+            guidance: "insufficient_pose".into(),
+            ..progress("sess-1", "capturing")
+        });
+        assert_eq!(
+            line,
+            "views kept 120, quality 71%, angle variety 35%: turn your head slowly"
+        );
+
+        // Before the camera has delivered anything there is nothing to give
+        // a percentage of.
+        let nothing_yet = progress_text(&EnrollmentProgressV3 {
+            frames_seen: 0,
+            frames_accepted: 0,
+            frames_rejected: 0,
+            quality_percent: 0,
+            diversity_percent: 0,
+            guidance: "capturing".into(),
+            ..progress("sess-1", "capturing")
+        });
+        assert_eq!(
+            nothing_yet,
+            "waiting for the first view: keep your face in view"
+        );
+        assert!(!nothing_yet.contains('%'), "{nothing_yet}");
+    }
+
+    /// Every word the daemon has for its guidance has an instruction of its
+    /// own, and a word this build does not know is not printed as it came.
+    #[test]
+    fn every_guidance_word_becomes_an_instruction_and_none_is_shown_raw() {
+        let words = [
+            "centering",
+            "better_lighting",
+            "move_closer",
+            "move_back",
+            "hold_still",
+            "face_front",
+            "insufficient_pose",
+            "looking_good",
+        ];
+        let mut instructions = std::collections::BTreeSet::new();
+        for word in words {
+            let instruction = instruction_for(word);
+            assert_ne!(
+                instruction, "keep your face in view",
+                "{word} has no instruction of its own"
+            );
+            assert!(!instruction.contains('_'), "{word}: {instruction}");
+            instructions.insert(instruction);
+        }
+        assert_eq!(instructions.len(), words.len(), "each its own");
+
+        for unknown in ["capturing", "", "move_way_back"] {
+            assert_eq!(instruction_for(unknown), "keep your face in view");
+        }
+        let line = progress_text(&EnrollmentProgressV3 {
+            guidance: "move_way_back".into(),
+            ..progress("sess-1", "capturing")
+        });
+        assert!(!line.contains("move_way_back"), "{line}");
+    }
+
+    /// A line that wraps cannot be rewritten in place. With counts a long
+    /// scan reaches, and the longest instruction, it still fits 80 columns.
+    #[test]
+    fn the_progress_line_fits_a_terminal_line() {
+        for guidance in [
+            "centering",
+            "better_lighting",
+            "move_closer",
+            "move_back",
+            "hold_still",
+            "face_front",
+            "insufficient_pose",
+            "looking_good",
+            "capturing",
+        ] {
+            let line = progress_text(&EnrollmentProgressV3 {
+                frames_seen: 99_999,
+                frames_accepted: 99_999,
+                frames_rejected: 0,
+                quality_percent: 100,
+                diversity_percent: 100,
+                guidance: guidance.into(),
+                ..progress("sess-1", "capturing")
+            });
+            assert!(
+                line.chars().count() < 80,
+                "{} columns: {line}",
+                line.chars().count()
+            );
+        }
+    }
+
+    /// On a terminal the progress is one line, rewritten at every poll that
+    /// has something new: a carriage return, the new text, and blanks over
+    /// what is left of a longer line before it. A message ends the line
+    /// first, so that neither overwrites the other.
+    #[test]
+    fn on_a_terminal_the_progress_line_is_rewritten_in_place() {
+        let mut screen = Screen::new(Vec::new(), true);
+        let now = Instant::now();
+        let long = EnrollmentProgressV3 {
+            guidance: "insufficient_pose".into(),
+            ..progress("sess-1", "capturing")
+        };
+        let short = EnrollmentProgressV3 {
+            guidance: "hold_still".into(),
+            ..progress("sess-1", "capturing")
+        };
+
+        screen.progress(&long, now);
+        screen.progress(&short, now);
+        let so_far = written(&screen);
+        assert!(!so_far.contains('\n'), "nothing ends the line: {so_far:?}");
+        assert_eq!(so_far.matches('\r').count(), 2, "{so_far:?}");
+        let rewritten = so_far.rsplit('\r').next().expect("a line");
+        assert!(
+            rewritten.starts_with(&progress_text(&short)),
+            "{rewritten:?}"
+        );
+        assert_eq!(
+            rewritten.chars().count(),
+            progress_text(&long).chars().count(),
+            "the rest of the longer line is blanked: {rewritten:?}"
+        );
+
+        screen.say("press Enter to stop");
+        let all = written(&screen);
+        assert!(
+            all.ends_with("\npress Enter to stop\n"),
+            "the progress line is ended before the message: {all:?}"
+        );
+    }
+
+    /// Where a line cannot be rewritten (a pipe, a log file) a line per
+    /// poll would be 150 lines a minute. One is printed when what to do
+    /// changes, and otherwise every five seconds.
+    #[test]
+    fn off_a_terminal_progress_is_printed_now_and_then() {
+        let mut screen = log();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let saying = |guidance: &str, kept: u32| EnrollmentProgressV3 {
+            frames_accepted: kept,
+            guidance: guidance.into(),
+            ..progress("sess-1", "capturing")
+        };
+        let lines = |screen: &Screen<Vec<u8>>| written(screen).lines().count();
+
+        screen.progress(&saying("insufficient_pose", 1), at(0));
+        assert_eq!(lines(&screen), 1, "the first is printed");
+        for poll in 1..=12 {
+            screen.progress(
+                &saying("insufficient_pose", 1 + poll),
+                at(400 * u64::from(poll)),
+            );
+        }
+        assert_eq!(lines(&screen), 1, "4.8 s of the same advice: nothing more");
+        screen.progress(&saying("insufficient_pose", 14), at(5200));
+        assert_eq!(lines(&screen), 2, "five seconds on: once more");
+        screen.progress(&saying("looking_good", 15), at(5600));
+        assert_eq!(lines(&screen), 3, "what to do changed: at once");
+        screen.progress(&saying("looking_good", 16), at(6000));
+        assert_eq!(lines(&screen), 3);
+
+        let all = written(&screen);
+        assert!(
+            !all.contains('\r'),
+            "no carriage returns in a file: {all:?}"
+        );
+        assert!(all
+            .lines()
+            .last()
+            .is_some_and(|l| l.contains("views kept 15")));
+    }
+
+    /// Through the driver: the progress the polls bring reaches the screen
+    /// while the operator is waited for, as lines that change — and off a
+    /// terminal, far fewer of them than polls.
+    #[test]
+    fn enroll_v3_shows_live_progress_while_it_waits_for_enter() {
+        let svc = FakeEnrollmentServiceV3::new().measuring();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = typed_later(&[(700, "\n"), (50, "S\n")], false);
+        let mut screen = log().polling_every(QUICK);
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        assert_eq!(exit, V3Outcome::Saved);
+        let shown = written(&screen);
+        let progress: Vec<&str> = shown.lines().filter(|l| l.contains("views kept")).collect();
+        let progress: Vec<&str> = progress
+            .into_iter()
+            .filter(|l| !l.starts_with("review:"))
+            .collect();
+        assert!(
+            progress.len() >= 2,
+            "progress was shown as it changed:\n{shown}"
+        );
+        assert_ne!(progress[0], progress[progress.len() - 1], "{shown}");
+        assert!(
+            progress.iter().any(|l| l.contains("turn your head slowly"))
+                && progress.iter().any(|l| l.contains("good, keep turning")),
+            "the instruction follows the daemon's guidance:\n{shown}"
+        );
+        assert!(
+            (progress.len() as u32) * 3 <= svc.polls(),
+            "{} lines for {} polls is not sparse:\n{shown}",
+            progress.len(),
+            svc.polls()
+        );
+        assert!(svc.polls() >= 10, "polled {} times in 0.7 s", svc.polls());
+
+        // On a terminal every poll that brought something rewrites the line.
+        let svc = FakeEnrollmentServiceV3::new().measuring();
+        let mut input = typed_later(&[(400, "\n"), (50, "S\n")], false);
+        let mut screen = Screen::new(Vec::new(), true).polling_every(QUICK);
+        run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+        let shown = written(&screen);
+        assert!(
+            shown.matches('\r').count() as u32 + 2 >= svc.polls(),
+            "{} rewrites for {} polls",
+            shown.matches('\r').count(),
+            svc.polls()
+        );
+    }
+
+    // --- issue #70: a scan the daemon stopped ---------------------------------
+
+    /// A poll that says `stopped` while the driver is waiting for Enter: the
+    /// daemon paused the scan, or the camera went away. There is nothing
+    /// left for an Enter to stop, so the driver says what happened and goes
+    /// to the choice. The line the operator then types is their choice, and
+    /// a stopped scan is not polled while they think.
+    #[test]
+    fn enroll_v3_a_scan_the_daemon_stopped_goes_to_the_choice_without_an_enter() {
+        let svc = FakeEnrollmentServiceV3::new()
+            .measuring()
+            .stopping_by_itself_after(3);
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Nothing for 400 ms, by which time the scan has long been stopped;
+        // then "S".
+        let mut input = typed_later(&[(400, "S\n")], false);
+        let mut screen = log().polling_every(QUICK);
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(
+            exit,
+            V3Outcome::Saved,
+            "the S was the choice, not an Enter: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&"stop".to_string()),
+            "a scan that is stopped was stopped again: {calls:?}"
+        );
+        assert_eq!(
+            svc.polls(),
+            4,
+            "three answers, the one that said stopped, and none after: {calls:?}"
+        );
+        assert_eq!(calls[calls.len() - 2..], ["review", "commit"], "{calls:?}");
+        let shown = written(&screen);
+        assert!(shown.contains("the scan was paused"), "{shown}");
+        assert!(shown.contains("nothing is lost"), "{shown}");
+        let said_at = shown.find("the scan was paused").expect("said");
+        let asked_at = shown.find("choose: [S]ave").expect("asked");
+        assert!(
+            said_at < asked_at,
+            "said before the choice is asked:\n{shown}"
+        );
+    }
+
+    /// From there the scan can be resumed, and goes on as any other.
+    #[test]
+    fn enroll_v3_a_scan_the_daemon_stopped_can_be_resumed() {
+        let svc = FakeEnrollmentServiceV3::new()
+            .measuring()
+            .stopping_by_itself_after(3);
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Resume once it has stopped; scan on for a while; Enter; save.
+        let mut input = typed_later(&[(300, "R\n"), (300, "\n"), (50, "S\n")], false);
+        let mut screen = log().polling_every(QUICK);
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Saved, "{calls:?}");
+        assert_eq!(calls.iter().filter(|c| *c == "resume").count(), 1);
+        assert_eq!(
+            calls.iter().filter(|c| *c == "stop").count(),
+            1,
+            "the Enter after the resume stops the scan: {calls:?}"
+        );
+        assert!(
+            svc.polls() >= 10,
+            "the resumed scan is watched again: {} polls",
+            svc.polls()
+        );
+        assert!(!svc.saw_overlapping_steps());
+    }
+
+    // --- issue #70: Ctrl+C, while the polling runs and at the prompts --------
+
+    /// Ctrl+C while the scan is being watched and nobody presses anything.
+    /// The read of the terminal used to hold the driver until Enter, flag or
+    /// no flag. Now it is acted on within a moment: the scan is stopped and
+    /// reviewed, and with nobody at a terminal to ask, discarded.
+    #[test]
+    fn enroll_v3_ctrl_c_while_polling_discards_without_waiting_for_a_key() {
+        let svc = FakeEnrollmentServiceV3::new().measuring();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Nobody types anything, ever.
+        let mut input = typed_later(&[], false);
+        let mut screen = log().polling_every(QUICK);
+        interrupt_after(&cancel, Duration::from_millis(300));
+
+        let started = Instant::now();
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+        let took = started.elapsed();
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Discarded, "{calls:?}");
+        assert!(
+            took < Duration::from_millis(1500),
+            "Ctrl+C waited for something: {took:?}"
+        );
+        assert!(
+            svc.polls() >= 5,
+            "it was polling meanwhile: {}",
+            svc.polls()
+        );
+        assert_eq!(
+            calls[calls.len() - 3..],
+            ["stop", "review", "cancel"],
+            "{calls:?}"
+        );
+        assert!(!calls.contains(&"commit".to_string()));
+        assert!(
+            !svc.saw_overlapping_steps(),
+            "a poll was under way while the session was stopped"
+        );
+        assert!(
+            written(&screen).contains("Enrollment discarded")
+                || written(&screen).contains("discarding")
+        );
+    }
+
+    /// With the input closed (`< /dev/null`) there is no Enter to wait for:
+    /// the scan is watched at its pace, not in a spin, until Ctrl+C.
+    #[test]
+    fn enroll_v3_with_no_input_keeps_watching_at_its_pace_until_ctrl_c() {
+        let svc = FakeEnrollmentServiceV3::new().measuring();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = keys(b"");
+        let mut screen = log().polling_every(Duration::from_millis(50));
+        interrupt_after(&cancel, Duration::from_millis(400));
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        assert_eq!(exit, V3Outcome::Discarded);
+        assert!(
+            (4..=14).contains(&svc.polls()),
+            "about eight polls are due in 0.4 s at one every 50 ms, there were {}",
+            svc.polls()
+        );
+    }
+
+    /// Ctrl+C with somebody at the terminal: the scan is stopped and
+    /// reviewed and they are asked whether to save it (USA-15).
+    #[test]
+    fn enroll_v3_ctrl_c_at_a_terminal_asks_whether_to_save() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let cancel = Arc::new(AtomicBool::new(true));
+        let mut input = keys(b"S\n").at_a_terminal();
+        let mut screen = log();
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Saved, "{calls:?}");
+        assert_eq!(
+            calls[calls.len() - 3..],
+            ["stop", "review", "commit"],
+            "{calls:?}"
+        );
+        assert!(written(&screen).contains("choose: [S]ave / [D]iscard"));
+    }
+
+    /// And a second Ctrl+C, at that question, is an answer: discard. The
+    /// flag is the same flag; the first interrupt has been acted on by
+    /// then.
+    #[test]
+    fn enroll_v3_a_second_ctrl_c_at_the_question_discards() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let cancel = Arc::new(AtomicBool::new(true));
+        // At a terminal, and typing nothing.
+        let mut input = typed_later(&[], true);
+        let mut screen = log().polling_every(QUICK);
+        {
+            // The second one, once the question is on the screen.
+            let cancel = Arc::clone(&cancel);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                cancel.store(true, Ordering::SeqCst);
+            });
+        }
+
+        let started = Instant::now();
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Discarded, "{calls:?}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(250),
+            "the first interrupt was taken for the answer: {:?}",
+            started.elapsed()
+        );
+        assert!(written(&screen).contains("choose: [S]ave / [D]iscard"));
+        assert_eq!(calls[calls.len() - 1], "cancel", "{calls:?}");
+        assert!(!calls.contains(&"commit".to_string()));
+    }
+
+    /// Ctrl+C at the Save/Resume/Discard question discards. The question
+    /// used to sit in a read that no flag could end.
+    #[test]
+    fn enroll_v3_ctrl_c_at_the_choice_discards() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // Enter, and then nothing.
+        let mut input = typed_later(&[(50, "\n")], true);
+        let mut screen = log().polling_every(QUICK);
+        interrupt_after(&cancel, Duration::from_millis(400));
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Discarded, "{calls:?}");
+        assert!(written(&screen).contains("choose: [S]ave / [R]esume / [D]iscard"));
+        assert_eq!(
+            calls[calls.len() - 3..],
+            ["stop", "review", "cancel"],
+            "{calls:?}"
+        );
+    }
+
+    /// An Enter too many is not an answer. It used to be read as "no
+    /// answer", which discards: the Enter that stops the scan, pressed
+    /// twice, threw the scan away.
+    #[test]
+    fn enroll_v3_a_blank_line_at_the_choice_asks_again() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = keys(b"\n\n  \nS\n");
+        let mut screen = log();
+
+        let exit = run_v3_session_on(&svc, 1000, "alice", &mut input, &cancel, &mut screen);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Saved, "{calls:?}");
+        assert!(!calls.contains(&"cancel".to_string()), "{calls:?}");
+        assert_eq!(
+            written(&screen)
+                .matches("choose: [S]ave / [R]esume / [D]iscard")
+                .count(),
+            3,
+            "asked again after each blank line"
+        );
+    }
+
+    /// The keys of a terminal are read on a thread, so a wait for one comes
+    /// back when it said it would, line or no line, and says when the input
+    /// has ended.
+    #[test]
+    fn line_keys_wait_no_longer_than_asked_and_say_when_input_has_ended() {
+        let mut keys = LineKeys::spawn(
+            LinesAfter::new(Duration::from_millis(300), b"first\nsecond\n"),
+            true,
+        )
+        .expect("keys thread");
+        assert!(keys.is_interactive());
+
+        let asked = Instant::now();
+        assert_eq!(keys.line_within(Duration::from_millis(50)), Typed::Nothing);
+        let waited = asked.elapsed();
+        assert!(
+            waited >= Duration::from_millis(50) && waited < Duration::from_millis(250),
+            "{waited:?}"
+        );
+
+        assert_eq!(
+            keys.line_within(Duration::from_secs(5)),
+            Typed::Line("first\n".into())
+        );
+        assert_eq!(
+            keys.line_within(Duration::from_secs(5)),
+            Typed::Line("second\n".into())
+        );
+        assert_eq!(keys.line_within(Duration::from_secs(5)), Typed::Closed);
+        let asked = Instant::now();
+        assert_eq!(keys.line_within(Duration::from_secs(5)), Typed::Closed);
+        assert!(asked.elapsed() < Duration::from_millis(100), "at once");
+    }
+
+    // --- issue #50: without sudo ---------------------------------------------
+
+    /// `namtor-cli enroll` as a normal user: the daemon challenges the start,
+    /// the command unlocks once (the desktop shows the password dialog) and
+    /// starts again, and the enrollment runs as it does under sudo.
+    #[test]
+    fn enroll_v3_without_sudo_unlocks_once_before_it_starts() {
+        let svc = FakeEnrollmentServiceV3::new();
+        svc.locked.store(true, Ordering::SeqCst);
+        svc.enqueue_progress(progress("sess-1", "capturing"));
+        let gate = svc.gate(Ok(()));
+        let calls = Arc::clone(&svc.calls);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = keys(b"\nS\n");
+
+        let exit = run_v3_session(
+            &Unlocking::new(svc, gate),
+            1000,
+            "alice",
+            &mut input,
+            &cancel,
+        );
+
+        assert_eq!(exit, V3Outcome::Saved);
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(
+            calls[..3],
+            ["start", "unlock", "start"],
+            "challenged, unlocked once, started again: {calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|c| *c == "unlock").count(),
+            1,
+            "one dialog for the whole enrollment: {calls:?}"
+        );
+        assert!(calls.contains(&"commit".to_string()), "{calls:?}");
+    }
+
+    /// With sudo nothing changes: root is not challenged and nobody is
+    /// asked for anything.
+    #[test]
+    fn enroll_v3_with_sudo_asks_for_no_unlock() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let gate = svc.gate(Ok(()));
+        let calls = Arc::clone(&svc.calls);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = keys(b"\nS\n");
+
+        let exit = run_v3_session(
+            &Unlocking::new(svc, gate),
+            1000,
+            "alice",
+            &mut input,
+            &cancel,
+        );
+
+        assert_eq!(exit, V3Outcome::Saved);
+        assert!(
+            !calls.lock().unwrap().contains(&"unlock".to_string()),
+            "{:?}",
+            calls.lock().unwrap()
+        );
+    }
+
+    /// The dialog was refused, or there was nobody to show one: no session
+    /// is started, nothing is left to cancel, the command fails, and its
+    /// error is the one line that says what to do.
+    #[test]
+    fn enroll_v3_that_cannot_unlock_fails_before_anything_starts() {
+        for why in [
+            UnlockFailure::Refused,
+            UnlockFailure::Unavailable("no authentication agent is running in this session".into()),
+        ] {
+            let svc = FakeEnrollmentServiceV3::new();
+            svc.locked.store(true, Ordering::SeqCst);
+            let gate = svc.gate(Err(why.clone()));
+            let calls = Arc::clone(&svc.calls);
+            let service = Unlocking::new(svc, gate);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let mut input = keys(b"\nS\n");
+
+            let exit = run_v3_session(&service, 1000, "alice", &mut input, &cancel);
+
+            assert_eq!(exit, V3Outcome::Failed, "{why:?}");
+            assert_eq!(exit.to_exit_code(), ExitCode::FAILURE);
+            assert_eq!(
+                *calls.lock().unwrap(),
+                ["start", "unlock"],
+                "{why:?}: one unlock, no second start, nothing to cancel"
+            );
+
+            let err = service.start(1000, "alice").expect_err("still locked");
+            assert!(
+                matches!(&err, EnrollmentError::Locked(reason) if *reason == why),
+                "{err:?}"
+            );
+            let line = format!("error: {err}");
+            assert!(!line.contains('\n'), "one line: {line:?}");
+            assert!(line.contains("sudo"), "{line}");
+            assert!(line.contains("settings app"), "{line}");
+            assert!(!line.contains("org.namtor.Error"), "{line}");
+        }
+    }
+
+    /// A challenge in the middle of a session is a daemon that was
+    /// restarted: the session is gone. No password dialog is raised in the
+    /// middle of a scan for it; the enrollment ends, and says why.
+    #[test]
+    fn enroll_v3_challenged_mid_session_ends_without_asking_for_a_password() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let gate = svc.gate(Ok(()));
+        let calls = Arc::clone(&svc.calls);
+        let locked = Arc::clone(&svc.locked);
+        let service = Unlocking::new(svc, gate);
+        let session = service.start(1000, "alice").expect("start as root would");
+
+        // The daemon restarts.
+        locked.store(true, Ordering::SeqCst);
+        let err = service
+            .poll_progress(&session)
+            .expect_err("the daemon challenges");
+
+        assert!(matches!(err, EnrollmentError::Challenge(_)), "{err:?}");
+        assert!(
+            !calls.lock().unwrap().contains(&"unlock".to_string()),
+            "{:?}",
+            calls.lock().unwrap()
+        );
+        let said = err.to_string();
+        assert!(said.contains("restarted"), "{said}");
+        assert!(!said.contains("org.namtor.Error"), "{said}");
+
+        // And the driver ends the enrollment on it: the daemon restarts
+        // right after the session has started, and the first poll is
+        // challenged.
+        let svc = FakeEnrollmentServiceV3::new();
+        let gate = svc.gate(Ok(()));
+        let calls = Arc::clone(&svc.calls);
+        let locked = Arc::clone(&svc.locked);
+        let restarting = RelockAfterStart {
+            inner: Unlocking::new(svc, gate),
+            locked,
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut input = keys(b"\nS\n");
+
+        let exit = run_v3_session(&restarting, 1000, "alice", &mut input, &cancel);
+
+        assert_eq!(exit, V3Outcome::Discarded);
+        let calls = calls.lock().unwrap().clone();
+        assert!(
+            !calls.contains(&"unlock".to_string()),
+            "no dialog in the middle of a scan: {calls:?}"
+        );
+        assert!(
+            !calls.contains(&"stop".to_string()) && !calls.contains(&"commit".to_string()),
+            "the enrollment ended on the challenged poll: {calls:?}"
+        );
+    }
+
+    /// A service whose daemon restarts right after the session has started.
+    struct RelockAfterStart<S> {
+        inner: S,
+        locked: Arc<AtomicBool>,
+    }
+
+    impl<S: EnrollmentServiceV3> EnrollmentServiceV3 for RelockAfterStart<S> {
+        fn start(&self, uid: u32, name: &str) -> Result<String, EnrollmentError> {
+            let session = self.inner.start(uid, name)?;
+            self.locked.store(true, Ordering::SeqCst);
+            Ok(session)
+        }
+        fn stop(&self, session: &str) -> Result<(), EnrollmentError> {
+            self.inner.stop(session)
+        }
+        fn resume(&self, session: &str) -> Result<(), EnrollmentError> {
+            self.inner.resume(session)
+        }
+        fn review(&self, session: &str) -> Result<EnrollmentReviewV3, EnrollmentError> {
+            self.inner.review(session)
+        }
+        fn commit(&self, session: &str) -> Result<String, EnrollmentError> {
+            self.inner.commit(session)
+        }
+        fn cancel(&self, session: &str) -> Result<(), EnrollmentError> {
+            self.inner.cancel(session)
         }
         fn poll_progress(
             &self,
             session: &str,
         ) -> Result<Option<EnrollmentProgressV3>, EnrollmentError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(format!("poll_progress:{session}"));
-            Ok(self.progress_queue.lock().unwrap().pop())
+            self.inner.poll_progress(session)
         }
+    }
+
+    /// The daemon's challenge is recognised by its name on the wire.
+    #[test]
+    fn the_daemons_challenge_to_an_enrollment_is_classified_as_one() {
+        let e = DbusEnrollmentServiceV3::classify_error(crate::unlock::method_error(
+            "org.namtor.Error.Challenge",
+            "org.namtor.manage",
+        ));
+        assert!(e.is_challenge(), "{e:?}");
     }
 
     fn progress(session: &str, phase: &str) -> EnrollmentProgressV3 {
@@ -1823,7 +3321,7 @@ mod v3_tests {
         svc.enqueue_progress(progress("sess-1", "capturing"));
         let cancel = Arc::new(AtomicBool::new(false));
         // "\n" triggers stop after the first progress drain; "S\n" saves.
-        let mut input = BufReader::new(Cursor::new(b"\nS\n"));
+        let mut input = keys(b"\nS\n");
         let exit = run_v3_session(&svc, 1000, "alice", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Saved);
         let calls = svc.calls();
@@ -1840,7 +3338,7 @@ mod v3_tests {
     fn enroll_v3_discard() {
         let svc = FakeEnrollmentServiceV3::new();
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut input = BufReader::new(Cursor::new(b"\nD\n"));
+        let mut input = keys(b"\nD\n");
         let exit = run_v3_session(&svc, 1000, "bob", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
@@ -1860,7 +3358,7 @@ mod v3_tests {
         let svc = FakeEnrollmentServiceV3::new();
         let cancel = Arc::new(AtomicBool::new(true));
         // Empty input simulates non-TTY stdin → Discard (fail-closed).
-        let mut input = BufReader::new(Cursor::new(b""));
+        let mut input = keys(b"");
         let exit = run_v3_session(&svc, 1000, "carol", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
@@ -1880,7 +3378,7 @@ mod v3_tests {
         let mut svc = FakeEnrollmentServiceV3::new();
         svc.fail_review_with_malformed = true;
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut input = BufReader::new(Cursor::new(b"\nS\n"));
+        let mut input = keys(b"\nS\n");
         let exit = run_v3_session(&svc, 1000, "dan", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
@@ -1900,7 +3398,7 @@ mod v3_tests {
         let svc = FakeEnrollmentServiceV3::new();
         let cancel = Arc::new(AtomicBool::new(false));
         // "\n" stop, "R\n" resume, "\n" stop again, "S\n" save.
-        let mut input = BufReader::new(Cursor::new(b"\nR\n\nS\n"));
+        let mut input = keys(b"\nR\n\nS\n");
         let exit = run_v3_session(&svc, 1000, "eve", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Saved);
         let calls = svc.calls();
@@ -1910,6 +3408,93 @@ mod v3_tests {
         assert_eq!(calls.iter().filter(|c| c == &"resume").count(), 1);
         assert!(calls.contains(&"commit".to_string()));
         assert!(!calls.contains(&"cancel".to_string()));
+    }
+
+    /// A stopped scan has given the camera up, so Resume can find it taken:
+    /// a face login is running. The daemon keeps the session, stopped and
+    /// reviewable, and the same Resume works once the camera is free. The
+    /// driver must not answer that by discarding what was scanned: it says
+    /// the camera is busy and asks again.
+    #[test]
+    fn enroll_v3_resume_refused_for_a_busy_camera_keeps_the_scan() {
+        let svc = FakeEnrollmentServiceV3::new();
+        *svc.busy_resumes.lock().unwrap() = 1;
+        let cancel = Arc::new(AtomicBool::new(false));
+        // "\n" stop, "R\n" resume (busy), "R\n" resume (works), "\n" stop
+        // again, "S\n" save.
+        let mut input = keys(b"\nR\nR\n\nS\n");
+
+        let exit = run_v3_session(&svc, 1000, "eve", &mut input, &cancel);
+
+        let calls = svc.calls();
+        assert_eq!(exit, V3Outcome::Saved, "{calls:?}");
+        assert!(
+            !calls.contains(&"cancel".to_string()),
+            "a busy camera discarded the scan: {calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|c| c == &"resume").count(),
+            2,
+            "{calls:?}"
+        );
+        assert!(calls.contains(&"commit".to_string()), "{calls:?}");
+    }
+
+    /// The same after a scan that was resumed once already: the second
+    /// review prompt keeps the scan too. And what was scanned can simply be
+    /// saved instead of resumed.
+    #[test]
+    fn enroll_v3_resume_refused_after_a_resume_keeps_the_scan_and_it_can_be_saved() {
+        let svc = FakeEnrollmentServiceV3::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        // stop, resume (works), stop, resume (busy from here on), save.
+        let mut input = keys(b"\nR\n\nR\nS\n");
+        let busy_from_the_second = BusyAfterFirstResume {
+            inner: svc,
+            resumed: AtomicBool::new(false),
+        };
+
+        let exit = run_v3_session(&busy_from_the_second, 1000, "eve", &mut input, &cancel);
+
+        let calls = busy_from_the_second.inner.calls();
+        assert_eq!(exit, V3Outcome::Saved, "{calls:?}");
+        assert!(!calls.contains(&"cancel".to_string()), "{calls:?}");
+    }
+
+    /// A service whose camera is taken after the first resume.
+    struct BusyAfterFirstResume {
+        inner: FakeEnrollmentServiceV3,
+        resumed: AtomicBool,
+    }
+
+    impl EnrollmentServiceV3 for BusyAfterFirstResume {
+        fn start(&self, uid: u32, name: &str) -> Result<String, EnrollmentError> {
+            self.inner.start(uid, name)
+        }
+        fn stop(&self, session: &str) -> Result<(), EnrollmentError> {
+            self.inner.stop(session)
+        }
+        fn resume(&self, session: &str) -> Result<(), EnrollmentError> {
+            if self.resumed.swap(true, Ordering::SeqCst) {
+                *self.inner.busy_resumes.lock().unwrap() = 1;
+            }
+            self.inner.resume(session)
+        }
+        fn review(&self, session: &str) -> Result<EnrollmentReviewV3, EnrollmentError> {
+            self.inner.review(session)
+        }
+        fn commit(&self, session: &str) -> Result<String, EnrollmentError> {
+            self.inner.commit(session)
+        }
+        fn cancel(&self, session: &str) -> Result<(), EnrollmentError> {
+            self.inner.cancel(session)
+        }
+        fn poll_progress(
+            &self,
+            session: &str,
+        ) -> Result<Option<EnrollmentProgressV3>, EnrollmentError> {
+            self.inner.poll_progress(session)
+        }
     }
 
     /// v3 mirror types match the frozen wire signatures.
@@ -1976,7 +3561,7 @@ mod v3_tests {
         let svc = FakeEnrollmentServiceV3::new();
         svc.enqueue_progress(progress("sess-1", "capturing"));
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut input = BufReader::new(Cursor::new(b"\nS\n"));
+        let mut input = keys(b"\nS\n");
         let exit = run_v3_session(&svc, 1000, "alice", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Saved);
         let calls = svc.calls();
@@ -2015,7 +3600,7 @@ mod v3_tests {
         let svc = FakeEnrollmentServiceV3::new();
         // No progress enqueued — poll_progress returns None every time.
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut input = BufReader::new(Cursor::new(b"\nS\n"));
+        let mut input = keys(b"\nS\n");
         let exit = run_v3_session(&svc, 1000, "alice", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Saved);
         let calls = svc.calls();
@@ -2036,7 +3621,7 @@ mod v3_tests {
         // SIGINT flag set before session starts.
         let cancel = Arc::new(AtomicBool::new(true));
         // Empty input: non-TTY environment → Discard (fail-closed).
-        let mut input = BufReader::new(Cursor::new(b""));
+        let mut input = keys(b"");
         let exit = run_v3_session(&svc, 1000, "alice", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
@@ -2058,7 +3643,7 @@ mod v3_tests {
         let cancel = Arc::new(AtomicBool::new(true));
         // Empty input simulates closed/non-TTY stdin → read_choice returns None
         // → Discard path.
-        let mut input = BufReader::new(Cursor::new(b""));
+        let mut input = keys(b"");
         let exit = run_v3_session(&svc, 1000, "bob", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
@@ -2078,7 +3663,7 @@ mod v3_tests {
         // no commit).
         let svc = FakeEnrollmentServiceV3::new();
         let cancel = Arc::new(AtomicBool::new(true));
-        let mut input = BufReader::new(Cursor::new(b""));
+        let mut input = keys(b"");
         let exit = run_v3_session(&svc, 1000, "carol", &mut input, &cancel);
         assert_eq!(exit, V3Outcome::Discarded);
         let calls = svc.calls();
