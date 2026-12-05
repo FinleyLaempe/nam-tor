@@ -248,3 +248,83 @@ fn the_protection_status_round_trips() {
     assert_eq!(status.sealing, ProtectionKeyKind::Tpm2);
     assert!(status.has_tpm);
 }
+
+// ---------------------------------------------------------------------------
+// The recognition test on the fake bus (issue #51)
+// ---------------------------------------------------------------------------
+
+/// With nothing enrolled there is nothing to compare with; with a profile,
+/// the fake bus recognises its user unless a test says otherwise.
+#[test]
+fn the_fake_bus_runs_a_recognition_test() {
+    use namtor_client::fake::FakeManagerClient;
+    use namtor_client::types::RecognitionVerdict;
+    use std::sync::atomic::Ordering;
+
+    let bus = FakeBus::spawn().expect("spawn");
+    let requests = bus.recognition_requests();
+
+    let nothing = bus.client.test_recognition(UID).expect("a report");
+    assert_eq!(nothing.verdict, RecognitionVerdict::NoProfile);
+
+    enrol(&bus, "ida");
+    let report = bus.client.test_recognition(UID).expect("a report");
+    assert_eq!(report, FakeManagerClient::recognised());
+    assert_eq!(
+        (report.similarity_percent, report.accept_from_percent),
+        (71, 36)
+    );
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}
+
+/// What the test finds can be scripted, refusals included, and they arrive
+/// under the daemon's error names.
+#[test]
+fn the_fake_bus_answers_a_recognition_test_as_scripted() {
+    use namtor_client::types::{
+        LivenessCheck, ManagerError, RecognitionReport, RecognitionVerdict,
+    };
+
+    let bus = FakeBus::spawn().expect("spawn");
+    enrol(&bus, "ida");
+
+    let not_live = RecognitionReport {
+        verdict: RecognitionVerdict::NoMatch,
+        similarity_percent: 0,
+        accept_from_percent: 36,
+        liveness: LivenessCheck::Failed,
+    };
+    bus.set_recognition(Ok(not_live));
+    assert_eq!(bus.client.test_recognition(UID), Ok(not_live));
+
+    bus.set_recognition(Err(ManagerError::CameraBusy("the camera is in use".into())));
+    let busy = bus.client.test_recognition(UID);
+    assert!(matches!(busy, Err(ManagerError::CameraBusy(_))), "{busy:?}");
+
+    bus.set_recognition(Err(ManagerError::Challenge("org.namtor.manage".into())));
+    let locked = bus.client.test_recognition(UID);
+    assert!(
+        matches!(locked, Err(ManagerError::Challenge(_))),
+        "{locked:?}"
+    );
+
+    bus.set_recognition(Err(ManagerError::State(
+        "the camera delivered no usable frames".into(),
+    )));
+    let failed = bus.client.test_recognition(UID);
+    assert!(matches!(failed, Err(ManagerError::State(_))), "{failed:?}");
+}
+
+/// A real test takes seconds. The fake bus can take its time too, so that
+/// the app can be shown to stay responsive meanwhile.
+#[test]
+fn the_fake_bus_can_make_a_recognition_test_take_time() {
+    let bus = FakeBus::spawn().expect("spawn");
+    enrol(&bus, "ida");
+    bus.set_recognition_delay(std::time::Duration::from_millis(120));
+
+    let start = std::time::Instant::now();
+    bus.client.test_recognition(UID).expect("a report");
+
+    assert!(start.elapsed() >= std::time::Duration::from_millis(120));
+}
