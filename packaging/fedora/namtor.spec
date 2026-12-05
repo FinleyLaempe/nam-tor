@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.3.9
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -395,6 +395,15 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Sat Dec 05 2026 Nam-tor Project <namtor@example.invalid> - 0.4.0-1
+- The settings app starts the daemon itself and unlocks it once, with an
+  administrator password; one polkit action replaces six.
+- Enrolling: live camera preview, head-turn variety, steady emitter, a
+  recognition test; face boxes and alignment corrected (enroll again).
+- A quiet PAM client, an unanswered password dialog or an unwatched scan no
+  longer holds the camera or the daemon.
+- Still an experimental preview: liveness is not validated.
+
 * Thu Nov 19 2026 Nam-tor Project <namtor@example.invalid> - 0.3.9-1
 - Fix D-Bus activation, bounded emitter cycling, worker lifetime, and GTK switches.
 - Establish Arch install identities early and isolate the NoFetch regression test.
