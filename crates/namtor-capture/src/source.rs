@@ -65,8 +65,15 @@ pub trait CaptureSource: Send {
     /// next frames are pulled — the deterministic verify-readiness hook
     /// (issue #30). Best-effort: sources without emitter control (replay,
     /// synthetic) keep the no-op default, and a source that cannot illuminate
-    /// stays dark, which fails closed downstream. A source that is already
-    /// illuminated must not restart its continuous-on budget.
+    /// stays dark, which fails closed downstream.
+    ///
+    /// A source that is already illuminated must not write its emitter
+    /// control again: the write costs the reference camera a stream blackout.
+    /// It takes the call as a request for a frame instead (issue #46). An
+    /// emitter stays on for as long as frames are requested and is forced
+    /// off once none has been for the idle limit, and whoever calls this is
+    /// about to read: the limit runs from the call. A caller that then pulls
+    /// nothing is not kept in the light for it.
     fn ensure_illuminated(&mut self) {}
 }
 

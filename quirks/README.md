@@ -42,7 +42,7 @@ One TOML file per device under `devices/`, named `VID-PID.toml`.
 | `[emitter]` | Control method, GUID, VideoControl interface, unit, selector, payloads |
 | `[emitter.fallback]` | Secondary path if the primary proves inert |
 | `[emitter.idle]` | Behaviour with no control applied — see below |
-| `[emitter.lifecycle]` | Maximum continuous on-time |
+| `[emitter.lifecycle]` | `idle_off_ms`: how long the emitter may stay on with no frame being read. Used within 500–10000 ms; a value outside that range is corrected and the daemon says so in its log. Files written for 0.3.x spell it `max_on_ms`, which is still read |
 | `[bandwidth]` | Whether concurrent IR + colour streaming is permitted |
 | `[exposure]` | Whether firmware auto-exposure hunts against the strobe |
 | `[meta]` | Who verified it, when, on which kernel |

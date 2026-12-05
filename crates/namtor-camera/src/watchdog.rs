@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Emitter watchdog and `ExecStopPost` teardown helper.
 //!
-//! Spec §4.10.2: the emitter must not stay on indefinitely. A watchdog arms
-//! when the emitter is turned on and forces it off after `max_on_ms` (default
-//! 2000 from quirks). The `namtor emitter-off` subcommand is a thin
-//! `ExecStopPost=` target for the systemd unit: best-effort force-off on
-//! unexpected teardown.
+//! Spec §4.10.2: the emitter must not be left on. [`Watchdog`] is the simple
+//! form of that for a caller that drives the emitter itself, such as the
+//! hardware tests: it arms when the emitter is turned on and fires once it
+//! has been armed for `max_on_ms`. The daemon does not use it — its capture
+//! keeps the emitter on for as long as frames are being read and darkens it
+//! when they stop (`namtor-daemon`'s `emitter_cycle`). The `namtor
+//! emitter-off` subcommand is a thin `ExecStopPost=` target for the systemd
+//! unit: best-effort force-off on unexpected teardown.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -65,8 +68,15 @@ impl<'a, C: Clock> Watchdog<'a, C> {
         }
     }
 
+    /// Bounds one armed window by the device's `[emitter.lifecycle]
+    /// idle_off_ms`: a caller with no frame-demand tracking of its own is
+    /// allowed as long as the daemon would leave the emitter on unread.
     pub fn from_quirks(cfg: &EmitterCfg, clock: &'a C) -> Self {
-        let max = cfg.lifecycle.as_ref().map(|l| l.max_on_ms).unwrap_or(2000);
+        let max = cfg
+            .lifecycle
+            .as_ref()
+            .map(|l| l.idle_off_ms)
+            .unwrap_or(2000);
         Self::new(max, clock)
     }
 
@@ -121,9 +131,9 @@ pub fn force_off_on_device(device: &Path, cfg: &EmitterCfg) -> Result<(), String
 }
 
 /// Checks the watchdog and, if expired, forces the emitter off and disarms.
-/// Returns `true` when a force-off was performed, `false` otherwise. Used by
-/// the daemon's per-frame loop to enforce `max_on_ms` without a separate
-/// timer thread.
+/// Returns `true` when a force-off was performed, `false` otherwise. For a
+/// caller's own frame loop, to enforce `max_on_ms` without a separate timer
+/// thread.
 pub fn enforce_off_if_expired<C: Clock, T: XuTransport>(
     wd: &mut Watchdog<'_, C>,
     xu: &mut SafeXu<T>,

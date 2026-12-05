@@ -86,10 +86,68 @@ pub struct IdleCfg {
     pub alternation: Option<f64>,
 }
 
-/// Maximum continuous emitter on-time before the watchdog forces it off.
+/// When the daemon's watchdog forces the emitter off.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "LifecycleRaw")]
 pub struct LifecycleCfg {
-    pub max_on_ms: u32,
+    /// The longest the emitter stays on with no frame being requested, in
+    /// milliseconds. It does not limit a measurement that is reading frames.
+    ///
+    /// Written `max_on_ms` until issue #46, when it capped continuous
+    /// on-time. A file that still uses that name is read as this; a file
+    /// that carries both — so that an older daemon can read it too — is read
+    /// by the new name.
+    ///
+    /// Kept as written. What a watchdog should run with is
+    /// [`Self::idle_off_ms_in_range`].
+    pub idle_off_ms: u32,
+}
+
+impl LifecycleCfg {
+    /// Shortest idle limit a watchdog runs with, in milliseconds.
+    ///
+    /// A camera delivers nothing for a while after its emitter is switched
+    /// on: the reference device's stream is blank for about 390 ms after the
+    /// mode switch. With a limit below that, the first frame of a window
+    /// could not arrive before the window ended, and the emitter would go
+    /// off and on for as long as anything read from the camera (a written 0
+    /// does exactly that).
+    pub const IDLE_OFF_MS_MIN: u32 = 500;
+
+    /// Longest idle limit a watchdog runs with, in milliseconds.
+    ///
+    /// The limit is how long an emitter nobody reads from stays lit — after
+    /// a pipeline hung, in an open capture nobody uses — and 850 nm is
+    /// invisible. A quirk can stretch the default fivefold and no further; a
+    /// value in the minutes would be a watchdog in name only.
+    pub const IDLE_OFF_MS_MAX: u32 = 10_000;
+
+    /// [`Self::idle_off_ms`] brought into
+    /// [`IDLE_OFF_MS_MIN`](Self::IDLE_OFF_MS_MIN)`..=`[`IDLE_OFF_MS_MAX`](Self::IDLE_OFF_MS_MAX).
+    /// A caller that gets back another value than was written should say so
+    /// in its log: the file asked for something it does not get.
+    pub fn idle_off_ms_in_range(&self) -> u32 {
+        self.idle_off_ms
+            .clamp(Self::IDLE_OFF_MS_MIN, Self::IDLE_OFF_MS_MAX)
+    }
+}
+
+/// `[emitter.lifecycle]` as it may be written: either spelling, or both.
+#[derive(Deserialize)]
+struct LifecycleRaw {
+    idle_off_ms: Option<u32>,
+    max_on_ms: Option<u32>,
+}
+
+impl TryFrom<LifecycleRaw> for LifecycleCfg {
+    type Error = String;
+
+    fn try_from(raw: LifecycleRaw) -> Result<Self, Self::Error> {
+        raw.idle_off_ms
+            .or(raw.max_on_ms)
+            .map(|idle_off_ms| Self { idle_off_ms })
+            .ok_or_else(|| "[emitter.lifecycle] needs idle_off_ms".to_string())
+    }
 }
 
 /// Emitter control descriptor. `payload_on`/`payload_off` are hex strings in
@@ -330,6 +388,109 @@ mod tests {
         assert_eq!(strobe.settle_ms, 6);
         assert!(strobe.use_metadata);
         assert_eq!(entry.meta.verified_by, "finley");
+    }
+
+    /// Issue #46: the reference camera's idle limit, under the key that says
+    /// what it bounds.
+    #[test]
+    fn the_reference_entry_sets_the_idle_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        copy_reference_quirks(tmp.path());
+        let text = fs::read_to_string(tmp.path().join("3277-0018.toml")).unwrap();
+        assert!(
+            text.contains("idle_off_ms") && !text.contains("max_on_ms"),
+            "the shipped file must use the current key"
+        );
+
+        let db = load_quirks_dir(tmp.path()).expect("load failed");
+        let entry = db.entries.get("3277:0018").expect("keyed by vid:pid");
+        let lifecycle = entry.emitter.lifecycle.as_ref().expect("lifecycle section");
+        assert_eq!(lifecycle.idle_off_ms, 2000);
+    }
+
+    /// A quirk file written before the key was renamed — a local override,
+    /// or the copy an older package left behind — must still load.
+    #[test]
+    fn a_lifecycle_section_written_as_max_on_ms_is_still_read() {
+        let text = "[device]\nvid_pid = \"1234:5678\"\nname = \"x\"\n\
+             [nodes]\nir_vc_interface = 0\nir_streaming = 0\n\
+             ir_format_guid = \"x\"\nmetadata_node = false\ndepth = false\n\
+             [emitter]\nmethod = \"unknown\"\npayload_on = \"\"\npayload_off = \"\"\n\
+             [emitter.lifecycle]\nmax_on_ms = 1500\n\
+             [meta]\nverified_by = \"x\"\nverified_on = \"x\"\nkernel = \"x\"\n";
+        let entry: QuirksEntry = toml::from_str(text).expect("valid entry");
+        let lifecycle = entry.emitter.lifecycle.as_ref().expect("lifecycle section");
+        assert_eq!(lifecycle.idle_off_ms, 1500);
+    }
+
+    fn entry_with_lifecycle(lifecycle: &str) -> Result<QuirksEntry, toml::de::Error> {
+        toml::from_str(&format!(
+            "[device]\nvid_pid = \"1234:5678\"\nname = \"x\"\n\
+             [nodes]\nir_vc_interface = 0\nir_streaming = 0\n\
+             ir_format_guid = \"x\"\nmetadata_node = false\ndepth = false\n\
+             [emitter]\nmethod = \"unknown\"\npayload_on = \"\"\npayload_off = \"\"\n\
+             [emitter.lifecycle]\n{lifecycle}\n\
+             [meta]\nverified_by = \"x\"\nverified_on = \"x\"\nkernel = \"x\"\n"
+        ))
+    }
+
+    /// A file that carries the new key and still has the old one — the
+    /// obvious way to write a quirk that both an old and a new daemon can
+    /// read — must load, and the new key decides. With a serde alias the two
+    /// were the same field given twice, and the whole file was refused.
+    #[test]
+    fn a_lifecycle_section_with_both_spellings_loads_and_the_new_one_wins() {
+        let entry = entry_with_lifecycle("idle_off_ms = 1500\nmax_on_ms = 2000")
+            .expect("both spellings together must load");
+        let lifecycle = entry.emitter.lifecycle.as_ref().expect("lifecycle section");
+        assert_eq!(lifecycle.idle_off_ms, 1500);
+    }
+
+    /// Issue #58: the limit was taken as written. 0 ends every window before
+    /// its first frame, a huge value never ends one.
+    #[test]
+    fn an_idle_limit_outside_the_range_is_brought_into_it() {
+        let limit = |written: u32| LifecycleCfg {
+            idle_off_ms: written,
+        };
+        assert_eq!(
+            limit(0).idle_off_ms_in_range(),
+            LifecycleCfg::IDLE_OFF_MS_MIN
+        );
+        assert_eq!(
+            limit(u32::MAX).idle_off_ms_in_range(),
+            LifecycleCfg::IDLE_OFF_MS_MAX
+        );
+        for written in [
+            LifecycleCfg::IDLE_OFF_MS_MIN,
+            2000,
+            LifecycleCfg::IDLE_OFF_MS_MAX,
+        ] {
+            assert_eq!(limit(written).idle_off_ms_in_range(), written);
+        }
+        // What was written stays readable, so that the log can quote it.
+        assert_eq!(limit(0).idle_off_ms, 0);
+    }
+
+    /// The file that ships must not be one the daemon has to correct.
+    #[test]
+    fn the_reference_entry_asks_for_an_idle_limit_within_the_range() {
+        let tmp = tempfile::tempdir().unwrap();
+        copy_reference_quirks(tmp.path());
+        let db = load_quirks_dir(tmp.path()).expect("load failed");
+        let lifecycle = db.entries["3277:0018"]
+            .emitter
+            .lifecycle
+            .as_ref()
+            .expect("lifecycle section");
+        assert_eq!(lifecycle.idle_off_ms_in_range(), lifecycle.idle_off_ms);
+    }
+
+    /// A lifecycle section that sets neither is a mistake worth reporting,
+    /// not a silent default.
+    #[test]
+    fn a_lifecycle_section_without_the_limit_is_refused() {
+        assert!(entry_with_lifecycle("").is_err());
     }
 
     #[test]
