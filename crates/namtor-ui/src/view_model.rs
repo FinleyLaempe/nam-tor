@@ -80,10 +80,16 @@ impl RecoveryHint {
         match err {
             crate::client::ManagerError::DaemonUnavailable(detail) => Some(Self {
                 title: "Nam-tor daemon is not running".into(),
+                // The daemon is started on demand by the system bus, so its
+                // unit is disabled on a healthy install and a manual start
+                // fails the way the bus's attempt just did. Its status and
+                // log are where the reason is.
                 steps: vec![
-                    "Verify the daemon is enabled: systemctl is-enabled namtor-daemon".into(),
-                    "Start the daemon: sudo systemctl start namtor-daemon".into(),
-                    "Check logs for failures: journalctl -u namtor-daemon".into(),
+                    "See why it did not start: systemctl status namtor-daemon".into(),
+                    "Read its log: journalctl -u namtor-daemon -b".into(),
+                    "Fix what the log reports, then try again — the daemon is \
+                     started automatically when this app contacts it"
+                        .into(),
                     format!("Technical detail: {detail}"),
                 ],
             }),
@@ -91,17 +97,44 @@ impl RecoveryHint {
                 title: "Nam-tor service is not registered".into(),
                 steps: vec![
                     "The D-Bus service file is missing or corrupted".into(),
-                    "Reinstall the namtor-daemon package to restore service files".into(),
+                    "Reinstall the namtor package to restore service files".into(),
                     "Restart the system bus: sudo systemctl reload dbus".into(),
                 ],
             }),
+            // The daemon asked for an administrator and did not get one: a
+            // wrong password, a dismissed dialog, or a polkit rule that says
+            // no. (The `namtor-auth` group this used to point at guards the
+            // PAM socket and unlocks nothing here.)
             crate::client::ManagerError::Denied(detail) => Some(Self {
                 title: "Administrator approval required".into(),
                 steps: vec![
-                    "The operation requires elevated privileges".into(),
-                    "Ensure your user is in the 'namtor-auth' group".into(),
-                    "Run: sudo usermod -aG namtor-auth $USER then log out and back in".into(),
-                    format!("Polkit detail: {detail}"),
+                    "Managing face authentication takes an administrator password".into(),
+                    "Unlock again and enter the password of an administrator account".into(),
+                    "From a terminal, sudo works without unlocking: sudo namtor-cli …".into(),
+                    format!("Technical detail: {detail}"),
+                ],
+            }),
+            // Unlocked once, and not any more: the daemon was restarted
+            // underneath this window and has forgotten it. The window can
+            // unlock again where it stands; what was asked for was not done.
+            crate::client::ManagerError::Challenge(detail) => Some(Self {
+                title: "This window is locked again".into(),
+                steps: vec![
+                    "The Nam-tor daemon was restarted and no longer knows this window".into(),
+                    "Unlock again, then repeat what you were doing — nothing was changed".into(),
+                    format!("Technical detail: {detail}"),
+                ],
+            }),
+            // Nobody could be asked for the password: no dialog came up, so
+            // "enter the password" is the wrong advice.
+            crate::client::ManagerError::UnlockUnavailable(detail) => Some(Self {
+                title: "No password dialog could be shown".into(),
+                steps: vec![
+                    "A polkit authentication agent has to be running in your session; \
+                     most desktops start one"
+                        .into(),
+                    "From a terminal, sudo works without unlocking: sudo namtor-cli …".into(),
+                    format!("Technical detail: {detail}"),
                 ],
             }),
             crate::client::ManagerError::IncompatibleVersion(detail) => Some(Self {
@@ -214,6 +247,9 @@ pub struct PresenterModel {
     pub enrollment_view_v3: Option<EnrollmentViewV3>,
     /// v3: review-page view.
     pub review_view_v3: Option<ReviewViewV3>,
+    /// v3: why the scan is stopped, when it was not the person who stopped
+    /// it. `None` for a stop they asked for and whenever no scan is stopped.
+    pub scan_pause: Option<ScanPause>,
     pub error: Option<ErrorView>,
     pub message: Option<String>,
     pub is_loading: bool,
@@ -427,6 +463,19 @@ impl EnrollmentState {
             Self::Error(_) => "error",
         }
     }
+}
+
+/// Why a scan stopped capturing without the person asking it to.
+///
+/// Typed, like the guidance: the stopped page says it in the person's
+/// language when it renders, and nothing decides anything by comparing text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanPause {
+    /// The daemon switched the camera off because the scan's owner had not
+    /// asked about it for a few seconds (issue #57): the window was
+    /// suspended, or stuck behind something slow.
+    Unwatched,
 }
 
 /// Typed capture guidance carried on the v3 view models.

@@ -245,3 +245,121 @@ pub fn has_label_with_class(widget: &gtk4::Widget, text: &str, class: &str) -> b
     }
     false
 }
+
+// ---------------------------------------------------------------------------
+// Driving the app: the main loop, and the buttons a person would press
+// ---------------------------------------------------------------------------
+
+/// Run the GTK main loop for `time`, or until `done` holds. Whatever the app
+/// does off the main thread arrives back through this loop, so a test that
+/// presses a button waits here for what the press leads to.
+pub fn pump_until(time: std::time::Duration, done: impl Fn() -> bool) -> bool {
+    let context = gtk4::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + time;
+    while std::time::Instant::now() < deadline {
+        while context.iteration(false) {}
+        if done() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    done()
+}
+
+/// Run the GTK main loop for `time`.
+pub fn pump_for(time: std::time::Duration) {
+    pump_until(time, || false);
+}
+
+/// How long a test waits for something the app does by itself. Far longer
+/// than anything takes against a fake; a test that gets here has failed.
+pub const SETTLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The first button labelled exactly `label` under `root`.
+pub fn button_labelled(root: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
+    use gtk4::prelude::*;
+    let mut found: Option<gtk4::Button> = None;
+    for_each_button(root, &mut |b| {
+        if found.is_none() && b.label().as_deref() == Some(label) {
+            found = Some(b.clone());
+        }
+    });
+    found
+}
+
+/// Press the button labelled `label`, waiting for it to be there and usable
+/// first: the page it is on may still be on its way.
+pub fn press(root: &gtk4::Widget, label: &str) {
+    use gtk4::prelude::*;
+    let ready = pump_until(SETTLE, || {
+        button_labelled(root, label).is_some_and(|b| b.is_sensitive())
+    });
+    assert!(
+        ready,
+        "no usable button labelled {label:?}; the window says:\n{}",
+        collect_widget_text(root).join("\n")
+    );
+    button_labelled(root, label)
+        .expect("just found")
+        .emit_clicked();
+}
+
+/// Everything the widget tree under `root` says, one string a line.
+pub fn text_of(root: &gtk4::Widget) -> String {
+    collect_widget_text(root).join("\n")
+}
+
+/// Wait until the tree under `root` says `needle`.
+pub fn wait_for_text(root: &gtk4::Widget, needle: &str) {
+    assert!(
+        pump_until(SETTLE, || text_of(root).contains(needle)),
+        "{needle:?} never appeared; the window says:\n{}",
+        text_of(root)
+    );
+}
+
+/// Something else the main loop has to keep doing: a timer that counts its
+/// own turns, a hundred a second. A window that is frozen counts none, so
+/// the count over a stretch of time says whether the loop was turning.
+pub struct LoopTurns {
+    turns: std::rc::Rc<std::cell::Cell<u32>>,
+    source: Option<gtk4::glib::SourceId>,
+}
+
+impl LoopTurns {
+    /// How often the timer is due.
+    pub const EVERY: std::time::Duration = std::time::Duration::from_millis(10);
+
+    pub fn start() -> Self {
+        let turns = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let counted = std::rc::Rc::clone(&turns);
+        let source = gtk4::glib::timeout_add_local(Self::EVERY, move || {
+            counted.set(counted.get() + 1);
+            gtk4::glib::ControlFlow::Continue
+        });
+        Self {
+            turns,
+            source: Some(source),
+        }
+    }
+
+    /// The turns counted so far.
+    pub fn so_far(&self) -> u32 {
+        self.turns.get()
+    }
+
+    /// The fewest turns a loop that is alive counts in `time`: a fifth of
+    /// what is due, which leaves room for a loaded machine and none for a
+    /// loop that was held up for most of it.
+    pub fn at_least(time: std::time::Duration) -> u32 {
+        (time.as_millis() / Self::EVERY.as_millis() / 5) as u32
+    }
+}
+
+impl Drop for LoopTurns {
+    fn drop(&mut self) {
+        if let Some(source) = self.source.take() {
+            source.remove();
+        }
+    }
+}

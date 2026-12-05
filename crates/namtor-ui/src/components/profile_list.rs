@@ -3,7 +3,8 @@
 //!
 //! Renders enrolled profiles as an [`adw::PreferencesGroup`] containing one
 //! [`adw::ActionRow`] per profile, with a [`gtk4::Switch`] suffix to toggle
-//! the profile on or off, and a rename button suffix (USA-10).
+//! the profile on or off, a rename button suffix (USA-10) and a delete button
+//! suffix.
 //!
 //! The toggle must be a bare `gtk4::Switch`, not an [`adw::SwitchRow`]: a
 //! `SwitchRow` is a `GtkListBoxRow` and must be a child of a `GtkListBox`,
@@ -23,6 +24,9 @@ use libadwaita::prelude::{ActionRowExt, PreferencesGroupExt};
 
 pub type ToggleCallback = std::rc::Rc<dyn Fn(&str, bool)>;
 pub type RenameCallback = std::rc::Rc<dyn Fn(&str, &str)>;
+/// `(id, name)` of the profile whose delete button was clicked. The view only
+/// reports the click; asking "are you sure" is the caller's.
+pub type DeleteCallback = std::rc::Rc<dyn Fn(&str, &str)>;
 
 pub struct ProfileListView {
     group: adw::PreferencesGroup,
@@ -41,17 +45,19 @@ impl ProfileListView {
     }
 
     pub fn render(&self, model: &PresenterModel) -> &adw::PreferencesGroup {
-        self.render_with_callback(model, None, None)
+        self.render_with_callback(model, None, None, None)
     }
 
-    /// Render with optional toggle and rename callbacks.
+    /// Render with optional toggle, rename and delete callbacks.
     /// `on_toggle(id, enabled)` fires when the switch changes.
     /// `on_rename(id, current_name)` fires when the rename button is clicked (USA-10).
+    /// `on_delete(id, name)` fires when the delete button is clicked.
     pub fn render_with_callback(
         &self,
         model: &PresenterModel,
         on_toggle: Option<ToggleCallback>,
         on_rename: Option<RenameCallback>,
+        on_delete: Option<DeleteCallback>,
     ) -> &adw::PreferencesGroup {
         self.clear();
 
@@ -142,6 +148,33 @@ impl ProfileListView {
                 }
 
                 action_row.add_suffix(&rename_btn);
+
+                let delete_btn = gtk4::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text(crate::tr_args("Delete profile {}", &[&row.name]))
+                    .valign(gtk4::Align::Center)
+                    .css_classes(["flat"])
+                    .build();
+                delete_btn.update_property(&[
+                    gtk4::accessible::Property::Label(&crate::tr_args(
+                        "Delete profile {}",
+                        &[&row.name],
+                    )),
+                    gtk4::accessible::Property::Description(&tr(
+                        "Delete this profile, after asking for confirmation",
+                    )),
+                ]);
+
+                if let Some(cb) = &on_delete {
+                    let id = row.id.clone();
+                    let name = row.name.clone();
+                    let cb = std::rc::Rc::clone(cb);
+                    delete_btn.connect_clicked(move |_| {
+                        cb(&id, &name);
+                    });
+                }
+
+                action_row.add_suffix(&delete_btn);
                 action_row.set_activatable_widget(Some(&toggle));
                 self.group.add(&action_row);
                 self.added_rows

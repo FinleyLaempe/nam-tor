@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! A readable snapshot of what the enrollment scan page actually shows.
 //!
-//! The live camera preview was dropped deliberately; the scan quality guidance
-//! is the thing that replaced it, so it is worth being able to see, in one
-//! place, exactly what a user is told while scanning.
+//! The page's camera preview is small and says nothing about how the scan is
+//! going; the scan quality guidance is what does, so it is worth being able
+//! to see, in one place, exactly what a user is told while scanning.
 
 mod common;
 

@@ -6,6 +6,7 @@
 //! component builds an [`adw::PreferencesPage`] (wrapped in an
 //! [`adw::NavigationPage`] by the caller for `push_subpage`) for each phase.
 
+use crate::components::preview::CameraPreview;
 use crate::components::scan_feedback;
 use crate::tr;
 use crate::view_model::EnrollmentViewV3;
@@ -18,6 +19,14 @@ pub struct EnrollmentViewComponent {
     /// Groups currently on the page. A re-render removes the previous set
     /// before adding the new one.
     groups: Vec<adw::PreferencesGroup>,
+    /// The camera preview (issue #47). Not one of `groups`: it is built once
+    /// and stays on the page through every re-render of the capture phase,
+    /// so the picture is updated in place instead of flashing empty on each
+    /// progress poll.
+    preview: CameraPreview,
+    /// Whether the preview's group is on the page, which it is exactly while
+    /// the capture phase is.
+    preview_on_page: bool,
 }
 
 impl EnrollmentViewComponent {
@@ -26,6 +35,8 @@ impl EnrollmentViewComponent {
         Self {
             page,
             groups: Vec::new(),
+            preview: CameraPreview::new(),
+            preview_on_page: false,
         }
     }
 
@@ -43,11 +54,11 @@ impl EnrollmentViewComponent {
         on_stop: impl Fn() + 'static,
         on_cancel: impl Fn() + 'static,
     ) -> &adw::PreferencesPage {
-        self.clear();
-
         if let Some(enrollment) = view {
+            self.clear_keeping_preview();
             self.render_capture_phase(enrollment, announce, on_stop, on_cancel);
         } else {
+            self.clear();
             self.render_setup_phase(on_start, on_cancel);
         }
 
@@ -135,7 +146,15 @@ impl EnrollmentViewComponent {
         F1: Fn() + 'static,
         F2: Fn() + 'static,
     {
-        // Hero: the silhouette stand-in for the camera view, with the
+        // The preview goes on first and then stays: `clear_keeping_preview`
+        // has just taken every other group off, so adding it here puts it at
+        // the top, and on a re-render it is there already.
+        if !self.preview_on_page {
+            self.page.add(self.preview.group());
+            self.preview_on_page = true;
+        }
+
+        // Hero: the silhouette, tinted by how usable the view is, with the
         // guidance headline under it. `quality_bucket` and the typed
         // `GuidanceView` drive the styling — never a translated string.
         let hero_group = adw::PreferencesGroup::new();
@@ -421,12 +440,18 @@ impl EnrollmentViewComponent {
     }
 
     /// Render the stopped state with a summary, optional error (USA-5),
-    /// and Review + Cancel buttons.
+    /// and Review, Resume and Cancel buttons.
+    ///
+    /// `pause` is why the scan is stopped when it was not the person who
+    /// stopped it (issue #57). The page then says so at the top: a scan that
+    /// ends up here by itself, with nothing said, reads as a failure.
     pub fn render_stopped(
         &mut self,
         view: Option<&EnrollmentViewV3>,
         error: Option<&crate::view_model::ErrorView>,
+        pause: Option<crate::view_model::ScanPause>,
         on_review: impl Fn() + 'static,
+        on_resume: impl Fn() + 'static,
         on_cancel: impl Fn() + 'static,
     ) -> &adw::PreferencesPage {
         self.clear();
@@ -437,6 +462,35 @@ impl EnrollmentViewComponent {
         group.update_property(&[gtk4::accessible::Property::Label(&tr(
             "Enrollment stopped group",
         ))]);
+
+        if let Some(pause) = pause {
+            let (label, explanation) = match pause {
+                crate::view_model::ScanPause::Unwatched => (
+                    tr("The scan was paused"),
+                    tr(
+                        "The camera was switched off because this window stopped following \
+                         the scan for a few seconds. Nothing is lost: resume the scan, or \
+                         review what it has collected.",
+                    ),
+                ),
+            };
+            let pause_row = adw::ActionRow::builder()
+                .title(&label)
+                .subtitle(&explanation)
+                .subtitle_lines(0)
+                .build();
+            pause_row.add_prefix(&gtk4::Image::from_icon_name(
+                "media-playback-pause-symbolic",
+            ));
+            // Said to a screen reader once, when the page comes up: nobody
+            // pressed anything to get here.
+            pause_row.set_accessible_role(gtk4::AccessibleRole::Status);
+            pause_row.update_property(&[
+                gtk4::accessible::Property::Label(&label),
+                gtk4::accessible::Property::Description(&explanation),
+            ]);
+            group.add(&pause_row);
+        }
 
         // USA-5: render the error at the top of the Stopped branch so
         // save errors are visible in the enrollment view.
@@ -497,6 +551,24 @@ impl EnrollmentViewComponent {
         ]);
         review_btn.connect_clicked(move |_| on_review());
 
+        // Going on with the scan is as natural from here as reviewing it,
+        // and after a pause it is the first thing somebody wants. It used to
+        // be reachable only through the Review page.
+        let resume_btn = gtk4::Button::builder()
+            .label(tr("Resume _Scan"))
+            .css_classes(["pill"])
+            .halign(gtk4::Align::Center)
+            .use_underline(true)
+            .tooltip_text(tr("Switch the camera back on and go on scanning"))
+            .build();
+        resume_btn.update_property(&[
+            gtk4::accessible::Property::Label(&tr("Resume scan")),
+            gtk4::accessible::Property::Description(&tr(
+                "Switch the camera back on and go on scanning",
+            )),
+        ]);
+        resume_btn.connect_clicked(move |_| on_resume());
+
         let cancel_btn = gtk4::Button::builder()
             .label(tr("Cancel"))
             .css_classes(["flat"])
@@ -510,8 +582,16 @@ impl EnrollmentViewComponent {
             .orientation(gtk4::Orientation::Vertical)
             .spacing(6)
             .halign(gtk4::Align::Center)
+            // Room under the notice or the error, where there is one: the
+            // first button otherwise sits against the row above it.
+            .margin_top(if pause.is_some() || error.is_some() {
+                12
+            } else {
+                0
+            })
             .build();
         buttons.append(&review_btn);
+        buttons.append(&resume_btn);
         buttons.append(&cancel_btn);
         group.add(&buttons);
 
@@ -525,10 +605,36 @@ impl EnrollmentViewComponent {
         &self.page
     }
 
+    /// Empty the page for a phase that is not capturing. The preview goes
+    /// with it, and so does its picture: nothing of the camera's view is
+    /// kept once the scan is not running.
     fn clear(&mut self) {
+        self.clear_keeping_preview();
+        self.clear_preview();
+        if self.preview_on_page {
+            self.page.remove(self.preview.group());
+            self.preview_on_page = false;
+        }
+    }
+
+    /// Take the rebuilt groups off the page and leave the preview where it
+    /// is, for a re-render of the capture phase.
+    fn clear_keeping_preview(&mut self) {
         for group in self.groups.drain(..) {
             self.page.remove(&group);
         }
+    }
+
+    /// Put a camera frame on the capture page's preview, in place of the one
+    /// before it. Does nothing to the rest of the page.
+    pub fn show_preview(&self, frame: &crate::client::PreviewFrame) {
+        self.preview.show(frame);
+    }
+
+    /// Let go of the frame on the preview. For when the scan stops being
+    /// shown without another phase being rendered over it.
+    pub fn clear_preview(&self) {
+        self.preview.clear();
     }
 
     /// Get a reference to the underlying `PreferencesPage`.

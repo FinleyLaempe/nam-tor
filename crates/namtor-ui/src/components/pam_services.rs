@@ -36,6 +36,32 @@ pub const HIGH_IMPACT_WARNING: &str =
 
 type PresenterRc<C> = Rc<RefCell<ProfilePresenter<C>>>;
 
+/// How the list has the presenter do something that asks the daemon.
+///
+/// Called with what to do and what to do when it has been done; returns
+/// whether it was started. The settings app hands in a runner that does the
+/// work on a worker thread and comes back on the main loop, and that refuses
+/// while something else is being waited for
+/// ([`crate::app::AppController`]). [`render_pam_services`] uses one that does
+/// both on the spot, for a caller with nothing to keep responsive.
+pub type ActionRunner<C> =
+    Rc<dyn Fn(Box<dyn FnOnce(&mut ProfilePresenter<C>) + Send>, Box<dyn FnOnce()>) -> bool>;
+
+/// The presenter the list renders, and how it gets things done.
+struct Services<C: crate::client::ManagerClient> {
+    presenter: PresenterRc<C>,
+    run: ActionRunner<C>,
+}
+
+impl<C: crate::client::ManagerClient> Clone for Services<C> {
+    fn clone(&self) -> Self {
+        Self {
+            presenter: Rc::clone(&self.presenter),
+            run: Rc::clone(&self.run),
+        }
+    }
+}
+
 thread_local! {
     /// True while we are setting a switch ourselves.
     ///
@@ -111,9 +137,31 @@ fn show_error_dialog(switch: &gtk4::Switch, err: &crate::view_model::ErrorView) 
 
 /// Render the PAM services inventory as a `PreferencesGroup` and return it.
 /// The caller adds the group to the Authentication `PreferencesPage`.
+///
+/// A switch that is flipped calls the daemon on the calling thread. That is
+/// for callers with no window to keep alive; the app uses
+/// [`render_pam_services_with`].
 pub fn render_pam_services<C: crate::client::ManagerClient + Send + Sync + 'static>(
     presenter_rc: &PresenterRc<C>,
 ) -> adw::PreferencesGroup {
+    let presenter = Rc::clone(presenter_rc);
+    let on_the_spot: ActionRunner<C> = Rc::new(move |action, then| {
+        action(&mut presenter.borrow_mut());
+        then();
+        true
+    });
+    render_pam_services_with(presenter_rc, on_the_spot)
+}
+
+/// [`render_pam_services`], with the daemon asked through `run`.
+pub fn render_pam_services_with<C: crate::client::ManagerClient + Send + Sync + 'static>(
+    presenter_rc: &PresenterRc<C>,
+    run: ActionRunner<C>,
+) -> adw::PreferencesGroup {
+    let services = Services {
+        presenter: Rc::clone(presenter_rc),
+        run,
+    };
     let group = adw::PreferencesGroup::builder()
         .title(tr("Authentication uses"))
         .build();
@@ -135,14 +183,14 @@ pub fn render_pam_services<C: crate::client::ManagerClient + Send + Sync + 'stat
     }
 
     for svc in &model.pam_services {
-        group.add(&create_pam_service_row(svc, presenter_rc));
+        group.add(&create_pam_service_row(svc, &services));
     }
     group
 }
 
 fn create_pam_service_row<C: crate::client::ManagerClient + Send + Sync + 'static>(
     service: &crate::view_model::PamServiceRowView,
-    presenter_rc: &PresenterRc<C>,
+    services: &Services<C>,
 ) -> adw::ActionRow {
     let compat_text = compatibility_label(service.compatibility);
     let subtitle = format!(
@@ -199,11 +247,11 @@ fn create_pam_service_row<C: crate::client::ManagerClient + Send + Sync + 'stati
     }
 
     if !is_unsupported {
-        let rc = Rc::clone(presenter_rc);
+        let services = services.clone();
         let service_id = service.id.clone();
         let service_name = service.display_name.clone();
         toggle.connect_active_notify(move |sw| {
-            handle_toggle::<C>(&rc, sw, &service_id, &service_name);
+            handle_toggle::<C>(&services, sw, &service_id, &service_name);
         });
     }
 
@@ -213,11 +261,12 @@ fn create_pam_service_row<C: crate::client::ManagerClient + Send + Sync + 'stati
 }
 
 fn handle_toggle<C: crate::client::ManagerClient + Send + Sync + 'static>(
-    rc: &PresenterRc<C>,
+    services: &Services<C>,
     switch: &gtk4::Switch,
     service_id: &str,
     service_name: &str,
 ) {
+    let rc = &services.presenter;
     // Ignore the notify we caused ourselves while displaying a state.
     if APPLYING.with(|f| f.get()) {
         return;
@@ -246,22 +295,42 @@ fn handle_toggle<C: crate::client::ManagerClient + Send + Sync + 'static>(
         return;
     }
 
-    // The toggle is applied synchronously by `request_pam_toggle` below, so
-    // the GTK main loop is blocked for the length of the D-Bus round trip,
-    // including any polkit prompt. That was true before this code consumed
-    // the outcome and is not made worse by it — the previous comment here
-    // claimed `dispatch_async` kept the main thread free, which was never the
-    // case for this path because the staging call applies the change itself.
-    // Moving it off-thread is worth doing and is tracked separately; it needs
-    // the same begin/finish split the profile save uses.
-    let service_id = service_id.to_string();
-    let service_name = service_name.to_string();
-
-    // Stage the toggle synchronously (for confirmation dialog).
-    {
-        let mut p = rc.borrow_mut();
-        p.request_pam_toggle(&service_id, new_state);
+    // `request_pam_toggle` asks the daemon unless the toggle has to be
+    // confirmed first, so it goes through the runner: in the app that is a
+    // worker thread, and what follows happens when the daemon has answered.
+    // It used to be called here, with the GTK main loop blocked for the
+    // length of the D-Bus round trip.
+    let request = {
+        let service_id = service_id.to_string();
+        Box::new(move |p: &mut ProfilePresenter<C>| {
+            p.request_pam_toggle(&service_id, new_state);
+        })
+    };
+    let then = {
+        let services = services.clone();
+        let switch = switch.clone();
+        let service_id = service_id.to_string();
+        let service_name = service_name.to_string();
+        Box::new(move || {
+            after_toggle_request(&services, &switch, &service_id, &service_name, new_state);
+        })
+    };
+    if !(services.run)(request, then) {
+        // Something else is being waited for and this press did nothing: the
+        // switch must not say otherwise.
+        set_switch_silently(switch, !new_state);
     }
+}
+
+/// The toggle was requested: show what came of it.
+fn after_toggle_request<C: crate::client::ManagerClient + Send + Sync + 'static>(
+    services: &Services<C>,
+    switch: &gtk4::Switch,
+    service_id: &str,
+    service_name: &str,
+    new_state: bool,
+) {
+    let rc = &services.presenter;
 
     // Check for errors or confirmation needs.
     let needs_confirmation = rc.borrow().model().pending_pam_toggle.is_some();
@@ -269,13 +338,13 @@ fn handle_toggle<C: crate::client::ManagerClient + Send + Sync + 'static>(
 
     if has_error {
         set_switch_silently(switch, !new_state);
-        report_toggle_outcome(rc, switch, &service_id);
+        report_toggle_outcome(rc, switch, service_id);
         return;
     }
 
     if needs_confirmation {
-        // Confirmation dialog will call confirm_pam_toggle asynchronously.
-        show_high_impact_dialog(rc, switch, &service_id, &service_name);
+        // The confirmation dialog applies the toggle, or drops it.
+        show_high_impact_dialog(services, switch, service_id, service_name);
         return;
     }
 
@@ -294,11 +363,11 @@ fn handle_toggle<C: crate::client::ManagerClient + Send + Sync + 'static>(
     // refreshed — so a polkit denial showed the user nothing and the sleep
     // raced a prompt that takes seconds.
     rc.borrow_mut().mark_async_complete();
-    report_toggle_outcome(rc, switch, &service_id);
+    report_toggle_outcome(rc, switch, service_id);
 }
 
 fn show_high_impact_dialog<C: crate::client::ManagerClient + Send + Sync + 'static>(
-    rc: &PresenterRc<C>,
+    services: &Services<C>,
     switch: &gtk4::Switch,
     _service_id: &str,
     service_name: &str,
@@ -319,40 +388,43 @@ fn show_high_impact_dialog<C: crate::client::ManagerClient + Send + Sync + 'stat
     dialog.add_response("confirm", "I understand, enable anyway");
     dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
 
-    let rc_dialog = Rc::clone(rc);
+    let services_dialog = services.clone();
     let switch_dialog = switch.clone();
     dialog.connect_response(None, move |dlg, response| {
-        if response == "confirm" {
-            // Dispatch the confirmation asynchronously (USA-0).
-            // Get the staged toggle info before dispatching.
-            let (staged_id, _staged_enabled) = {
-                let p = rc_dialog.borrow();
-                p.model()
-                    .pending_pam_toggle
-                    .as_ref()
-                    .map(|t| (t.id.clone(), t.enabled))
-                    .unwrap_or_else(|| (String::new(), false))
-            };
-            if !staged_id.is_empty() {
+        let rc_dialog = &services_dialog.presenter;
+        // The staged toggle, read before anything is asked of the daemon.
+        let staged_id = rc_dialog
+            .borrow()
+            .model()
+            .pending_pam_toggle
+            .as_ref()
+            .map(|t| t.id.clone());
+        let confirmed = match staged_id {
+            Some(staged_id) if response == "confirm" => {
                 // `confirm_pam_toggle` is the staged-toggle's own entry
                 // point; it applies the pending toggle and clears it. Calling
                 // `set_pam_service_enabled` directly here bypassed that and
                 // left `pending_pam_toggle` set.
-                {
-                    let mut p = rc_dialog.borrow_mut();
+                let confirm = Box::new(|p: &mut ProfilePresenter<C>| {
                     p.confirm_pam_toggle();
                     p.mark_async_complete();
-                }
-                // No set_active(true) here. report_toggle_outcome has already
-                // put the switch on whatever the daemon reports; forcing it
-                // true afterwards showed a denied high-impact enable as
-                // enabled.
-                report_toggle_outcome(&rc_dialog, &switch_dialog, &staged_id);
+                });
+                // No set_active(true) afterwards. report_toggle_outcome puts
+                // the switch on whatever the daemon reports; forcing it true
+                // showed a denied high-impact enable as enabled.
+                let then = {
+                    let rc = Rc::clone(rc_dialog);
+                    let switch = switch_dialog.clone();
+                    Box::new(move || report_toggle_outcome(&rc, &switch, &staged_id))
+                };
+                (services_dialog.run)(confirm, then)
             }
-        } else {
-            let mut p = rc_dialog.borrow_mut();
-            p.cancel_pam_toggle();
-            drop(p);
+            _ => false,
+        };
+        if !confirmed {
+            // Not confirmed, or nothing could be asked of the daemon just
+            // now: the toggle is dropped and the switch says so.
+            rc_dialog.borrow_mut().cancel_pam_toggle();
             set_switch_silently(&switch_dialog, false);
         }
         dlg.close();

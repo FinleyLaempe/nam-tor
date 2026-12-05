@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Shared scan-feedback widgets for the enrollment capture and review pages.
 //!
-//! There is deliberately **no camera preview** — raw frames never leave the
-//! daemon. Everything the user needs in order to judge their own scan has to
-//! come from the handful of coarse numbers on the `org.namtor.Manager3` wire
-//! (`quality_percent`, `quality_bucket`, `diversity_percent`, the frame
-//! counters and a typed guidance token). This module turns those into the
-//! two things a face scan has to answer at a glance:
+//! Raw frames never leave the daemon. The capture page does show a small
+//! camera preview so that the person can centre their face (issue #47,
+//! [`crate::components::preview`]), but a picture cannot say how the scan is
+//! going. That has to come from the handful of coarse numbers on the
+//! `org.namtor.Manager3` wire (`quality_percent`, `quality_bucket`,
+//! `diversity_percent`, the frame counters and a typed guidance token). This
+//! module turns those into the two things a face scan has to answer at a
+//! glance:
 //!
 //! 1. *What do I do right now?* — the guidance headline, the largest text on
 //!    the page, with the silhouette above it tinted by the quality bucket.
@@ -79,10 +81,10 @@ fn bucket_label(bucket: u8) -> String {
     })
 }
 
-/// The face silhouette: a framed placeholder that stands in for the camera
-/// preview the app deliberately does not have. Its tint follows the quality
-/// bucket, so the frame itself reports whether the camera can currently see
-/// a usable face.
+/// The face silhouette: a framed figure whose tint follows the quality
+/// bucket, so that it reports at a glance whether the camera can currently
+/// see a usable face. It is the scan's verdict, not its picture; the picture
+/// is the preview above it on the capture page.
 pub fn silhouette(quality_bucket: u8, encouraging: bool) -> gtk4::Widget {
     let icon = gtk4::Image::from_icon_name("avatar-default-symbolic");
     icon.set_pixel_size(SILHOUETTE_ICON_PX);
@@ -106,7 +108,7 @@ pub fn silhouette(quality_bucket: u8, encouraging: bool) -> gtk4::Widget {
     frame.update_property(&[
         gtk4::accessible::Property::Label(&tr("Face position indicator")),
         gtk4::accessible::Property::Description(&tr(
-            "A silhouette standing in for the camera view. No video is shown.",
+            "A silhouette whose color shows how usable the camera's view is",
         )),
     ]);
     frame.upcast()
@@ -477,12 +479,18 @@ pub fn image_quality_row(quality_percent: u32, quality_bucket: u8) -> adw::Actio
     row
 }
 
-/// The "Angle variety" meter — pose diversity, the same measurement on the
-/// capture page and the review page.
+/// The "Angle variety" meter — how many head turns the kept views cover, the
+/// same measurement on the capture page and the review page. Until it is
+/// full the row says what fills it: looking straight ahead is one turn of
+/// five, and the rest only comes from turning the head.
 pub fn angle_variety_row(diversity_percent: u32) -> adw::ActionRow {
     meter_row(
         "Angle variety",
-        "Head angles collected so far",
+        if diversity_percent >= 100 {
+            "All head angles collected"
+        } else {
+            "Turn your head slowly to the left and to the right"
+        },
         diversity_percent,
         if diversity_percent >= 100 {
             Some("success")

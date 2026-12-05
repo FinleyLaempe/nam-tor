@@ -40,6 +40,23 @@ fn capture(window: &adw::ApplicationWindow, path: &str) -> Result<(), String> {
         .map_err(|e| format!("write {path}: {e}"))
 }
 
+/// The "Test recognition" button, if the page has one.
+fn test_button(widget: &gtk4::Widget) -> Option<gtk4::Button> {
+    if let Some(button) = widget.downcast_ref::<gtk4::Button>() {
+        if button.label().as_deref() == Some("_Test") {
+            return Some(button.clone());
+        }
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = test_button(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
 fn main() {
     let out = std::env::args().nth(1).unwrap_or_else(|| ".".into());
     let app = adw::Application::builder()
@@ -57,7 +74,10 @@ fn main() {
             bus.client.commit_profile(&session).expect("commit");
         }
 
-        let rc = AppController::new_online_for_test(app, bus.client);
+        // A second client for the controller, so that the bus itself can be
+        // kept: the recognition test below is answered after this closure
+        // has returned, and a dropped bus answers nothing.
+        let rc = AppController::new_online_for_test(app, bus.observer());
         let window = rc.borrow().shell_for_test().window().clone();
         // NAMTOR_PREVIEW_SIZE=360x780 renders at the narrowest width the
         // adaptive layout claims to support.
@@ -79,6 +99,7 @@ fn main() {
         let tries = std::cell::Cell::new(0u32);
         let failed2 = std::rc::Rc::clone(&failed_all);
         glib::timeout_add_local(std::time::Duration::from_millis(150), move || {
+            let _bus = &bus;
             let failed = &failed2;
             tries.set(tries.get() + 1);
             let ready = {
@@ -105,6 +126,70 @@ fn main() {
                     result = capture(&window, &path);
                 }
                 match result {
+                    Ok(()) => println!("wrote {path}"),
+                    Err(e) => {
+                        eprintln!("capture {path} failed: {e}");
+                        failed.set(true);
+                    }
+                }
+            }
+            // The Profiles page once more, with the outcome of a recognition
+            // test on it (issue #51): the fake recognises its user.
+            rc2.borrow_mut()
+                .shell_for_test_mut()
+                .set_destination(Destination::Profiles);
+            if let Some(test) = test_button(window.upcast_ref()) {
+                test.emit_clicked();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !test.is_sensitive() && std::time::Instant::now() < deadline {
+                    while glib::MainContext::default().iteration(false) {}
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                while glib::MainContext::default().iteration(false) {}
+                let path = format!("{out}/page-profiles-tested.png");
+                match capture(&window, &path) {
+                    Ok(()) => println!("wrote {path}"),
+                    Err(e) => {
+                        eprintln!("capture {path} failed: {e}");
+                        failed.set(true);
+                    }
+                }
+            }
+            // The pages that stand in for the app while the daemon is being
+            // reached and when it cannot be used (issues #45, #58, #60). They
+            // replace the content of every destination, so they come last.
+            type Gate = fn(&mut namtor_ui::shell::Shell);
+            let gates: [(&str, Gate); 7] = [
+                ("connecting", |shell| shell.show_connecting()),
+                ("authenticating", |shell| shell.show_authenticating()),
+                ("locked", |shell| shell.show_locked(|| {})),
+                ("locked-again", |shell| shell.show_locked_again(|| {})),
+                ("no-dialog", |shell| {
+                    shell.show_unlock_unavailable(
+                        "no authentication agent is running in this session",
+                        || {},
+                    )
+                }),
+                ("other-version", |shell| {
+                    shell.show_version_mismatch(
+                        "the daemon does not export org.namtor.Access1",
+                        || {},
+                    )
+                }),
+                ("offline", |shell| {
+                    shell.show_offline(
+                        "daemon unavailable: the daemon did not answer in time",
+                        || {},
+                    )
+                }),
+            ];
+            for (name, show) in gates {
+                show(rc2.borrow_mut().shell_for_test_mut());
+                while glib::MainContext::default().iteration(false) {}
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                while glib::MainContext::default().iteration(false) {}
+                let path = format!("{out}/gate-{name}.png");
+                match capture(&window, &path) {
                     Ok(()) => println!("wrote {path}"),
                     Err(e) => {
                         eprintln!("capture {path} failed: {e}");

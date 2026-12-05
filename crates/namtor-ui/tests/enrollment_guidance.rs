@@ -922,3 +922,30 @@ fn an_unfinished_scan_still_gets_its_guidance() {
         );
     });
 }
+
+/// "Angle variety" counts head turns (issue #44). While it is not full the
+/// row says what fills it; before, it only said that angles were being
+/// collected and the owner had no way to know that turning the head was the
+/// thing to do.
+#[test]
+fn the_angle_variety_row_says_how_to_fill_it() {
+    common::run_gtk_test(|| {
+        let partly = namtor_ui::components::scan_feedback::angle_variety_row(20);
+        let texts = common::collect_widget_text(partly.upcast_ref::<gtk4::Widget>());
+        assert!(
+            texts.iter().any(|t| t.contains("Turn your head")),
+            "an unfilled meter must say what fills it: {texts:?}"
+        );
+
+        let full = namtor_ui::components::scan_feedback::angle_variety_row(100);
+        let texts = common::collect_widget_text(full.upcast_ref::<gtk4::Widget>());
+        assert!(
+            !texts.iter().any(|t| t.contains("Turn your head")),
+            "a full meter must not keep asking: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t.contains("All head angles")),
+            "and says it is done: {texts:?}"
+        );
+    });
+}

@@ -169,12 +169,12 @@ pub use client::{
     API_VERSION_V3,
 };
 pub use fake::{FakeManagerClient, Mode as FakeMode};
-pub use presenter::ProfilePresenter;
+pub use presenter::{PresenterFork, ProfilePresenter};
 pub use view_model::{
     compatibility_label, sealing_label, CaptureSignal, EnrollmentState, EnrollmentView,
     EnrollmentViewV3, ErrorView, GuidanceView, PamServiceRowView, PendingMerge, PendingReplace,
     PresenterModel, ProfileRowView, ProfileSetupView, ProtectionStatusView, ProtectionView,
-    QualityView, ReadinessLevel, ReadinessView, RecoveryHint, ReviewView, ReviewViewV3,
+    QualityView, ReadinessLevel, ReadinessView, RecoveryHint, ReviewView, ReviewViewV3, ScanPause,
 };
 
 /// What the local probe can say about an IR camera.

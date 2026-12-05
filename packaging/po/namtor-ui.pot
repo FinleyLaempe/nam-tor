@@ -1,12 +1,1004 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Translation template for namtor-ui.
 #
-# This is a placeholder .pot file. Once xgettext is run against the
-# POTFILES.in sources, this file will contain the extracted msgids.
-# For now, the structure exists so distro packagers can run
-# `msginit -l <locale>` to seed per-locale .po files.
+# Generated from the sources listed in POTFILES.in; see README.md in this
+# directory for the command. Do not edit by hand.
 #
-# Project-ID-Version: namtor-ui 0.1.0
-# MIME-Version: 1.0
-# Content-Type: text/plain; charset=UTF-8
-# Content-Transfer-Encoding: 8bit
+# Translation template for namtor-ui (the Nam-tor settings app).
+# Copyright (C) 2026 Nam-tor Project
+# This file is distributed under the same license as the namtor-ui package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: namtor-ui 0.4.0\n"
+"Report-Msgid-Bugs-To: https://github.com/FinleyLaempe/nam-tor/issues\n"
+"POT-Creation-Date: 2026-12-04 00:00+0000\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: crates/namtor-ui/src/app.rs
+msgid "Add a profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Add a profile group"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "_Enroll Face"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Start a new face enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Enroll face"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Begin the face enrollment wizard"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Enroll a new face profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Replace profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "A profile named"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "already exists. Replace it with a new enrollment?"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs crates/namtor-ui/src/components/enrollment.rs
+msgid "_Cancel"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "_Replace"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+#, rust-format
+msgid "Delete profile {}?"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid ""
+"This face will no longer be recognised. To use it again it has to be scanned "
+"again. Other profiles are not affected."
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Delete profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs crates/namtor-ui/src/components/enrollment.rs
+msgid "Cancel"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Delete"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Rename Profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Enter a new name for this profile:"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Rename profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Profile _Name"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs crates/namtor-ui/src/components/enrollment.rs
+msgid "Profile name"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs crates/namtor-ui/src/components/enrollment.rs
+msgid "Enter a descriptive name for this profile"
+msgstr ""
+
+#: crates/namtor-ui/src/app.rs
+msgid "Rename"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Add New Profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid ""
+"Your face model is encrypted and stored locally on this device. No face data "
+"leaves the system."
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "New profile setup group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "_Profile Name"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "_Start Enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Begin the face enrollment capture process"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Start enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Cancel profile creation"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Cancel enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Discard the new profile and return to the list"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Live scan guidance"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Enrollment complete"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Press Stop and review to save this profile."
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Scan quality"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "What the scan measures, and what it is waiting on."
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+#: crates/namtor-ui/src/components/review.rs
+msgid "Scan quality signals"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Views this session"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Capture counters"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Capture actions"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "_Stop and review"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Stop capture and review the result"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Stop capture"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Stop capturing and review the enrolled profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Cancel enrollment and discard frames"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Discard the enrollment and return to the profile list"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Saving profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Saving your face model…"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Saving your face model"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "This takes a moment. Do not close the window."
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Enrollment failed"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "How to fix this"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs crates/namtor-ui/src/shell.rs
+#, rust-format
+msgid "{}. {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs crates/namtor-ui/src/shell.rs
+msgid "_Try Again"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Dismiss the error and try again"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Cancel enrollment and go back"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Enrollment stopped"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Enrollment stopped group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "The scan was paused"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid ""
+"The camera was switched off because this window stopped following the scan "
+"for a few seconds. Nothing is lost: resume the scan, or review what it has "
+"collected."
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+#, rust-format
+msgid "{}: {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+#: crates/namtor-ui/src/components/review.rs
+msgid "What the scan collected"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "_Review Enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Review the captured enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Review enrollment"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Review the captured frames before saving"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Resume _Scan"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Switch the camera back on and go on scanning"
+msgstr ""
+
+#: crates/namtor-ui/src/components/enrollment.rs
+msgid "Resume scan"
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "_Close"
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "Authentication uses"
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "PAM services inventory"
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "No PAM services found."
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "Empty PAM service list"
+msgstr ""
+
+#: crates/namtor-ui/src/components/pam_services.rs
+msgid "Compatibility"
+msgstr ""
+
+#: crates/namtor-ui/src/components/preview.rs
+msgid "Camera preview"
+msgstr ""
+
+#: crates/namtor-ui/src/components/preview.rs
+msgid "What the camera sees, mirrored, so you can center your face"
+msgstr ""
+
+#: crates/namtor-ui/src/components/preview.rs
+msgid "This preview is only shown here, while you scan. It is not stored."
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Enrolled Profiles"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Reduced protection: Always-on emitter detected"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Reduced emitter protection warning"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "No profiles enrolled yet."
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Empty profile list"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "last used:"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+#, rust-format
+msgid "Toggle profile {} on or off"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+#, rust-format
+msgid "Enable profile {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Toggle this profile on or off"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+#, rust-format
+msgid "Rename profile {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Rename this profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+#, rust-format
+msgid "Delete profile {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/profile_list.rs
+msgid "Delete this profile, after asking for confirmation"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Recognised"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Not recognised"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The liveness check failed, so the face was not compared."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The face could not be compared. Try again."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "No face found"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Look straight at the camera from an arm's length and try again."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "No profile to compare with"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Enroll a face first."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+#, rust-format
+msgid "Similarity {} % (accepted from {} %)"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Liveness check passed"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Camera is busy"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid ""
+"An enrollment, a login or another program is using the camera. Try again in "
+"a moment."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The test was not run"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid ""
+"The Nam-tor daemon was restarted and no longer knows this window. Unlock "
+"again and repeat the test."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The Nam-tor daemon refused it for this user."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid ""
+"The running Nam-tor daemon is older than these settings. Restart it and try "
+"again."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The Nam-tor daemon did not answer."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The test could not be completed"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+#: crates/namtor-ui/src/shell.rs
+#, rust-format
+msgid "The Nam-tor daemon said: {}"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "The test did not finish"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid ""
+"The Nam-tor daemon did not answer in the time a test takes. The camera may "
+"have stopped delivering pictures. Try again; if it happens again, restart "
+"the daemon."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Test recognition"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid ""
+"Check that your face is recognised before you rely on it. The test unlocks "
+"nothing and is not counted as a login attempt."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Test recognition group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Scan your face once and compare it with your profiles"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "_Test"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Scan your face once"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Look at the camera as you do to log in."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Looking for your face…"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recognition_test.rs
+msgid "Keep looking at the camera. This takes a few seconds."
+msgstr ""
+
+#: crates/namtor-ui/src/components/recovery.rs
+msgid "Recovery Steps:"
+msgstr ""
+
+#: crates/namtor-ui/src/components/recovery.rs
+msgid "Recovery guidance steps"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Save it, or resume the scan to add more angles."
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Ready to save"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Not ready to save yet"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Enrollment review group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Review actions"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "_Save Profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Save the enrolled profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Save profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Commit the captured profile to storage"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Save an unfinished scan?"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid ""
+"This scan did not collect enough for the daemon to call it ready. Saving it "
+"now may produce a profile that does not recognise you, and you would find "
+"out at the lock screen. Resuming the capture takes a few more seconds."
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "_Keep Capturing"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "_Save Anyway"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "_Resume Capture"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Resume capture to improve quality"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Resume capture"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Return to capturing to add more frames"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "_Discard"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Discard the captured profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Discard profile"
+msgstr ""
+
+#: crates/namtor-ui/src/components/review.rs
+msgid "Throw away the captured profile without saving"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Face position indicator"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "A silhouette whose color shows how usable the camera's view is"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Scan guidance"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "What to do right now to improve the scan"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Needs attention"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Waiting for the first view"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "—"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Signal needing attention"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Not measured yet"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "What the scan is waiting on"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Unknown"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "This version cannot interpret the scanner's advice"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Nothing"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Every signal is good enough right now"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Views kept"
+msgstr ""
+
+#: crates/namtor-ui/src/components/scan_feedback.rs
+msgid "Share of captured views kept"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "System status"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "System status unavailable."
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "System status unavailable"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "System status group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Nam-tor Daemon"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Whether the Nam-tor daemon process is running"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "IR Camera"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Whether an infrared camera was detected"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Inference Models"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Whether the inference models are loaded"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Software (fallback)"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "TPM2 Hardware-bound"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Storage Protection"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "How the enrolled face profiles are protected at rest"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Storage protection warning"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Troubleshooting"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Troubleshooting group"
+msgstr ""
+
+#: crates/namtor-ui/src/components/system_status.rs
+msgid "Copy command"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "_Retry"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Retry connection"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Try reconnecting to the Nam-tor daemon"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "_Unlock"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Unlock"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Authenticate as an administrator"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Try unlocking again"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Ask for the administrator password again"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"Face authentication is managed by an administrator. Unlock once and this "
+"window stays unlocked until you close it."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "From a terminal, sudo works without unlocking: sudo namtor-cli …"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Connecting…"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The settings are contacting the Nam-tor daemon."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Connecting to the Nam-tor daemon"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "It is started now if it was not running."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Waiting for authentication…"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Waiting for the password dialog"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"Enter an administrator password in the dialog that has opened. It may be "
+"behind this window."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The settings app cannot communicate with the system daemon."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Cannot reach the Nam-tor daemon"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Nam-tor daemon unreachable"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Locked"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Administrator authentication required"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Nothing was changed. Unlock to enter an administrator password."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "This window is locked again"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"The Nam-tor daemon was restarted and no longer knows this window. Nothing "
+"was changed. Unlock again, then repeat what you were doing."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"A polkit authentication agent has to be running in your session. Most "
+"desktops start one; a session without a desktop may not."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "No authentication agent is running in this session"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The authorization service (polkit) could not be asked"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Check that polkit is installed and running: systemctl status polkit"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The password dialog was not answered in time"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"Try again and answer the password dialog. It may open behind this window."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "No password dialog could be shown"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"These settings stay locked until an administrator has authenticated, and "
+"nothing could ask for the password."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Nothing was changed."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "A password request is already waiting"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"A password dialog for Nam-tor has not been answered yet. Find it and answer "
+"or close it, then try again."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+#, rust-format
+msgid "Technical detail: {}"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Settings and the daemon are different versions"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The Nam-tor daemon that is running does not match these settings."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The daemon has to be restarted"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "The namtor packages were updated without restarting the daemon."
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Restart it: sudo systemctl restart namtor-daemon"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid ""
+"If that does not help, the two packages are from different releases: "
+"reinstall namtor and namtor-ui together"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Nam-tor"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Nam-tor settings"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Loading…"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Loading Nam-tor settings"
+msgstr ""
+
+#: crates/namtor-ui/src/shell.rs
+msgid "Please wait while the daemon is contacted."
+msgstr ""
+
+#: crates/namtor-ui/src/view_model.rs
+msgid "Starting the scan…"
+msgstr ""
+
+#: crates/namtor-ui/src/view_model.rs
+msgid "Keep your face in view"
+msgstr ""
+
+#: crates/namtor-ui/src/view_model.rs
+msgid "never"
+msgstr ""
+
+#: crates/namtor-ui/src/view_model.rs
+msgid "just now"
+msgstr ""

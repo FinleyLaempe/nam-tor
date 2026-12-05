@@ -36,7 +36,7 @@ use libadwaita::prelude::{
     ActionRowExt, AdwApplicationWindowExt, PreferencesGroupExt, PreferencesPageExt,
 };
 
-use crate::tr;
+use crate::{tr, tr_args};
 
 /// Width, in scalable pixels, below which the header-bar view switcher is
 /// replaced by a bottom [`adw::ViewSwitcherBar`].
@@ -113,6 +113,226 @@ pub struct Shell {
     auth_groups: Vec<adw::PreferencesGroup>,
     system_groups: Vec<adw::PreferencesGroup>,
     current_destination: Destination,
+}
+
+/// What a page says when it stands in for the whole app: the daemon is being
+/// contacted, it cannot be reached, or it can and this window has not
+/// unlocked it.
+struct Gate {
+    title: String,
+    explanation: String,
+    /// The row's heading, and the accessible name of the group.
+    status: String,
+    /// The row's second line.
+    detail: String,
+    /// The icon in front of the row. `None` is a spinner: nothing is wrong,
+    /// something is under way.
+    icon: Option<&'static str>,
+    /// What to do about it, one numbered row each.
+    steps: Vec<String>,
+    /// The page's one button. `None` while something is under way: there is
+    /// nothing to press until it has ended.
+    action: Option<GateAction>,
+}
+
+struct GateAction {
+    /// Button label, with a mnemonic.
+    label: String,
+    /// Accessible name of the button.
+    name: String,
+    hint: String,
+}
+
+impl GateAction {
+    fn retry() -> Self {
+        Self {
+            label: tr("_Retry"),
+            name: tr("Retry connection"),
+            hint: tr("Try reconnecting to the Nam-tor daemon"),
+        }
+    }
+
+    fn unlock() -> Self {
+        Self {
+            label: tr("_Unlock"),
+            name: tr("Unlock"),
+            hint: tr("Authenticate as an administrator"),
+        }
+    }
+
+    fn ask_again() -> Self {
+        Self {
+            label: tr("_Try Again"),
+            name: tr("Try unlocking again"),
+            hint: tr("Ask for the administrator password again"),
+        }
+    }
+}
+
+/// Why these settings are locked at all. Said on every page that is about
+/// the unlock.
+fn why_locked() -> String {
+    tr(
+        "Face authentication is managed by an administrator. Unlock once and this \
+         window stays unlocked until you close it.",
+    )
+}
+
+/// The way round a password dialog that cannot be shown.
+fn sudo_step() -> String {
+    tr("From a terminal, sudo works without unlocking: sudo namtor-cli …")
+}
+
+impl Gate {
+    fn connecting() -> Self {
+        Self {
+            title: tr("Connecting…"),
+            explanation: tr("The settings are contacting the Nam-tor daemon."),
+            status: tr("Connecting to the Nam-tor daemon"),
+            detail: tr("It is started now if it was not running."),
+            icon: None,
+            steps: Vec::new(),
+            action: None,
+        }
+    }
+
+    fn authenticating() -> Self {
+        Self {
+            title: tr("Waiting for authentication…"),
+            explanation: why_locked(),
+            status: tr("Waiting for the password dialog"),
+            detail: tr(
+                "Enter an administrator password in the dialog that has opened. It may be \
+                 behind this window.",
+            ),
+            icon: None,
+            steps: Vec::new(),
+            action: None,
+        }
+    }
+
+    fn offline(error_detail: &str) -> Self {
+        let explanation = tr("The settings app cannot communicate with the system daemon.");
+        Self {
+            title: tr("Cannot reach the Nam-tor daemon"),
+            status: tr("Nam-tor daemon unreachable"),
+            detail: if error_detail.is_empty() {
+                explanation.clone()
+            } else {
+                tr(error_detail)
+            },
+            explanation,
+            icon: Some("dialog-warning-symbolic"),
+            steps: Vec::new(),
+            action: Some(GateAction::retry()),
+        }
+    }
+
+    fn locked() -> Self {
+        Self {
+            title: tr("Locked"),
+            explanation: why_locked(),
+            status: tr("Administrator authentication required"),
+            detail: tr("Nothing was changed. Unlock to enter an administrator password."),
+            icon: Some("changes-prevent-symbolic"),
+            steps: Vec::new(),
+            action: Some(GateAction::unlock()),
+        }
+    }
+
+    /// Unlocked once, and not any more: the daemon was restarted underneath
+    /// this window and has forgotten it.
+    fn locked_again() -> Self {
+        Self {
+            status: tr("This window is locked again"),
+            detail: tr(
+                "The Nam-tor daemon was restarted and no longer knows this window. Nothing \
+                 was changed. Unlock again, then repeat what you were doing.",
+            ),
+            ..Self::locked()
+        }
+    }
+
+    /// Nobody could be asked for the password. `reason` is the daemon's own
+    /// account, one of a few fixed sentences; each has its own words here
+    /// and its own first thing to do. A sentence this build does not know is
+    /// shown as it came.
+    fn unlock_unavailable(reason: &str) -> Self {
+        let agent_step = || {
+            tr(
+                "A polkit authentication agent has to be running in your session. Most \
+                 desktops start one; a session without a desktop may not.",
+            )
+        };
+        let (status, first_step) = match reason {
+            "no authentication agent is running in this session" => (
+                tr("No authentication agent is running in this session"),
+                agent_step(),
+            ),
+            "polkit could not be asked" => (
+                tr("The authorization service (polkit) could not be asked"),
+                tr("Check that polkit is installed and running: systemctl status polkit"),
+            ),
+            "the password dialog was not answered in time" => (
+                tr("The password dialog was not answered in time"),
+                tr("Try again and answer the password dialog. It may open behind this window."),
+            ),
+            other => (
+                tr_args("The Nam-tor daemon said: {}", &[other]),
+                agent_step(),
+            ),
+        };
+        Self {
+            title: tr("No password dialog could be shown"),
+            explanation: tr(
+                "These settings stay locked until an administrator has authenticated, and \
+                 nothing could ask for the password.",
+            ),
+            status,
+            detail: tr("Nothing was changed."),
+            icon: Some("dialog-warning-symbolic"),
+            steps: vec![first_step, sudo_step()],
+            action: Some(GateAction::ask_again()),
+        }
+    }
+
+    /// The daemon refused to ask because a request is waiting already: this
+    /// connection's own, or as many as the daemon lets wait at once.
+    fn unlock_waiting(detail: &str) -> Self {
+        Self {
+            title: tr("Locked"),
+            explanation: why_locked(),
+            status: tr("A password request is already waiting"),
+            detail: tr(
+                "A password dialog for Nam-tor has not been answered yet. Find it and \
+                 answer or close it, then try again.",
+            ),
+            icon: Some("changes-prevent-symbolic"),
+            steps: vec![tr_args("Technical detail: {}", &[detail])],
+            action: Some(GateAction::ask_again()),
+        }
+    }
+
+    /// The daemon that answered is not the one these settings were built
+    /// for: it runs on from before an update.
+    fn version_mismatch(detail: &str) -> Self {
+        Self {
+            title: tr("Settings and the daemon are different versions"),
+            explanation: tr("The Nam-tor daemon that is running does not match these settings."),
+            status: tr("The daemon has to be restarted"),
+            detail: tr("The namtor packages were updated without restarting the daemon."),
+            icon: Some("dialog-warning-symbolic"),
+            steps: vec![
+                tr("Restart it: sudo systemctl restart namtor-daemon"),
+                tr(
+                    "If that does not help, the two packages are from different releases: \
+                     reinstall namtor and namtor-ui together",
+                ),
+                tr_args("Technical detail: {}", &[detail]),
+            ],
+            action: Some(GateAction::retry()),
+        }
+    }
 }
 
 impl Shell {
@@ -352,63 +572,149 @@ impl Shell {
     /// The retry action is a real `suggested-action` pill button below the
     /// group, not a list row, so it reads as the primary action.
     pub fn show_offline(&mut self, error_detail: &str, on_retry: impl Fn() + 'static) {
-        let on_retry: Rc<dyn Fn()> = Rc::new(on_retry);
-        let profiles = Self::build_offline_group(error_detail, Rc::clone(&on_retry));
-        let auth = Self::build_offline_group(error_detail, Rc::clone(&on_retry));
-        let system = Self::build_offline_group(error_detail, on_retry);
+        self.show_gate(&Gate::offline(error_detail), on_retry);
+    }
+
+    /// Replace every page with "Connecting…": the daemon is being contacted,
+    /// and started if it was not running. There is nothing to press.
+    pub fn show_connecting(&mut self) {
+        self.show_gate(&Gate::connecting(), || {});
+    }
+
+    /// Replace every page with "Waiting for authentication…": the daemon has
+    /// asked for an administrator, and the desktop's password dialog is up.
+    pub fn show_authenticating(&mut self) {
+        self.show_gate(&Gate::authenticating(), || {});
+    }
+
+    /// Replace every page with the locked state: the daemon is there, and the
+    /// user has not authenticated as an administrator. `on_unlock` asks
+    /// again.
+    pub fn show_locked(&mut self, on_unlock: impl Fn() + 'static) {
+        self.show_gate(&Gate::locked(), on_unlock);
+    }
+
+    /// The locked state of a window that had unlocked: the daemon was
+    /// restarted and has forgotten it. `on_unlock` asks again.
+    pub fn show_locked_again(&mut self, on_unlock: impl Fn() + 'static) {
+        self.show_gate(&Gate::locked_again(), on_unlock);
+    }
+
+    /// Replace every page with what to do when nobody could be asked for the
+    /// password. `reason` is the daemon's account of why. `on_retry` asks
+    /// again.
+    pub fn show_unlock_unavailable(&mut self, reason: &str, on_retry: impl Fn() + 'static) {
+        self.show_gate(&Gate::unlock_unavailable(reason), on_retry);
+    }
+
+    /// Replace every page with the state of an unlock the daemon would not
+    /// start because one is waiting for its dialog already. `on_retry` asks
+    /// again.
+    pub fn show_unlock_waiting(&mut self, detail: &str, on_retry: impl Fn() + 'static) {
+        self.show_gate(&Gate::unlock_waiting(detail), on_retry);
+    }
+
+    /// Replace every page with the explanation of a daemon that is not the
+    /// version these settings were built for. `on_retry` connects again.
+    pub fn show_version_mismatch(&mut self, detail: &str, on_retry: impl Fn() + 'static) {
+        self.show_gate(&Gate::version_mismatch(detail), on_retry);
+    }
+
+    /// Take the window's controls away while the daemon is being waited for,
+    /// or give them back. The window itself stays alive: it repaints, moves
+    /// and closes.
+    pub fn set_busy(&self, busy: bool) {
+        self.navigation_view.set_sensitive(!busy);
+        self.window
+            .set_cursor_from_name(if busy { Some("progress") } else { None });
+    }
+
+    /// Whether [`Self::set_busy`] has taken the controls away.
+    pub fn is_busy(&self) -> bool {
+        !self.navigation_view.is_sensitive()
+    }
+
+    fn show_gate(&mut self, gate: &Gate, on_action: impl Fn() + 'static) {
+        let on_action: Rc<dyn Fn()> = Rc::new(on_action);
+        let profiles = Self::build_gate_group(gate, Rc::clone(&on_action));
+        let auth = Self::build_gate_group(gate, Rc::clone(&on_action));
+        let system = Self::build_gate_group(gate, on_action);
         self.set_profiles_content(&profiles);
         self.set_auth_content(&auth);
         self.set_system_content(&system);
     }
 
-    fn build_offline_group(error_detail: &str, on_retry: Rc<dyn Fn()>) -> adw::PreferencesGroup {
-        let explanation = tr("The settings app cannot communicate with the system daemon.");
+    fn build_gate_group(gate: &Gate, on_action: Rc<dyn Fn()>) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
-            .title(tr("Cannot reach the Nam-tor daemon"))
-            .description(&explanation)
-            // The offline group is the only content on the page, so centre
-            // it rather than leaving it stranded against the top edge.
+            .title(&gate.title)
+            .description(&gate.explanation)
+            // The group is the only content on the page, so centre it
+            // rather than leaving it stranded against the top edge.
             .vexpand(true)
             .valign(gtk4::Align::Center)
             .build();
-        group.update_property(&[gtk4::accessible::Property::Label(&tr(
-            "Nam-tor daemon unreachable",
-        ))]);
+        group.update_property(&[gtk4::accessible::Property::Label(&gate.status)]);
 
+        // Plain text throughout: the status and the steps can carry what the
+        // daemon or the bus said, and a row whose text does not parse as
+        // markup shows nothing at all.
         let status_row = adw::ActionRow::builder()
-            .title(tr("Nam-tor daemon unreachable"))
-            .subtitle(if error_detail.is_empty() {
-                explanation.clone()
-            } else {
-                tr(error_detail)
-            })
+            .title(&gate.status)
+            .subtitle(&gate.detail)
             .subtitle_lines(0)
+            .use_markup(false)
             .build();
-        let warning_icon = gtk4::Image::from_icon_name("dialog-warning-symbolic");
-        warning_icon.add_css_class("warning");
-        status_row.add_prefix(&warning_icon);
+        match gate.icon {
+            Some(name) => {
+                let icon = gtk4::Image::from_icon_name(name);
+                icon.add_css_class("warning");
+                status_row.add_prefix(&icon);
+            }
+            None => {
+                let spinner = gtk4::Spinner::builder()
+                    .spinning(true)
+                    .valign(gtk4::Align::Center)
+                    .build();
+                status_row.add_prefix(&spinner);
+                // Something under way is told to a screen reader when it
+                // starts, as the result row of the recognition test is.
+                status_row.set_accessible_role(gtk4::AccessibleRole::Status);
+            }
+        }
         status_row.update_property(&[
-            gtk4::accessible::Property::Label(&tr("Nam-tor daemon unreachable")),
-            gtk4::accessible::Property::Description(&explanation),
+            gtk4::accessible::Property::Label(&gate.status),
+            gtk4::accessible::Property::Description(&gate.explanation),
         ]);
         group.add(&status_row);
 
-        let retry_button = gtk4::Button::builder()
-            .label(tr("_Retry"))
-            .use_underline(true)
-            .halign(gtk4::Align::Center)
-            .margin_top(18)
-            .tooltip_text(tr("Retry connecting to the Nam-tor daemon"))
-            .css_classes(["suggested-action", "pill"])
-            .build();
-        retry_button.update_property(&[
-            gtk4::accessible::Property::Label(&tr("Retry connection")),
-            gtk4::accessible::Property::Description(&tr("Try reconnecting to the Nam-tor daemon")),
-        ]);
-        retry_button.connect_clicked(move |_| {
-            on_retry();
-        });
-        group.add(&retry_button);
+        for (i, step) in gate.steps.iter().enumerate() {
+            let row = adw::ActionRow::builder()
+                .title(tr_args("{}. {}", &[&(i + 1).to_string(), step]))
+                .title_lines(0)
+                .use_markup(false)
+                .build();
+            row.add_css_class("property");
+            group.add(&row);
+        }
+
+        if let Some(action) = &gate.action {
+            let button = gtk4::Button::builder()
+                .label(&action.label)
+                .use_underline(true)
+                .halign(gtk4::Align::Center)
+                .margin_top(18)
+                .tooltip_text(&action.hint)
+                .css_classes(["suggested-action", "pill"])
+                .build();
+            button.update_property(&[
+                gtk4::accessible::Property::Label(&action.name),
+                gtk4::accessible::Property::Description(&action.hint),
+            ]);
+            button.connect_clicked(move |_| {
+                on_action();
+            });
+            group.add(&button);
+        }
 
         group
     }
