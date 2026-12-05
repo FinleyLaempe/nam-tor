@@ -1,68 +1,90 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Emitter duty-cycle state machine (spec §4.10.2).
+//! Emitter on/off state machine (spec §4.10.2).
 //!
-//! The emitter's continuous-on budget (`max_on_ms`, default 2000) is a
-//! safety property: 850 nm emission at laptop distance must be duty-cycled,
-//! not continuous. Before this module the per-frame watchdog forced the
-//! emitter off on expiry and nothing ever turned it back on — every capture
-//! longer than `max_on_ms` went permanently dark (issue #30).
+//! The emitter is on for as long as a measurement is reading frames, and
+//! dark otherwise (issue #46). Reading means asking for a frame: every pull,
+//! and every start of a measurement, is recorded as demand (invariant 1
+//! below says by whom). An on-window ends when nothing has asked for a frame
+//! for longer than the idle limit (`idle_off_ms`, default 2000) — an open
+//! capture kept warm after an authentication, a frame pull that never
+//! returns, a consumer that stalled.
+//! 850 nm emission is invisible: without this bound nobody would notice an
+//! emitter left lit by a hung pipeline.
 //!
-//! [`DutyCycler`] tracks three phases and nothing else:
+//! There is no limit on how long an on-window lasts while frames are being
+//! requested. Until #46 a window was cut after 2 s of on-time and re-opened
+//! 300 ms later (the #30 fix). Each cut cost the reference camera a stream
+//! blackout of about 390 ms and an auto-exposure restart, and the per-frame
+//! strobe its firmware runs while the control is on already is a duty cycle.
 //!
-//! - `On { since }` — illuminated; expires strictly after `max_on_ms`.
-//! - `Cooldown { since }` — dark, waiting out the cooldown (default 300 ms)
-//!   before the next on-window.
-//! - `Off` — not cycling (never activated, deactivated by stop/drop, or a
-//!   non-activatable device such as always-on hardware).
+//! [`EmitterCycle`] tracks three phases and nothing else:
+//!
+//! - `On` — illuminated; ends when demand has been absent for more than
+//!   `idle_off_ms`, or with a stop.
+//! - `Cooldown` — dark after a forced-off. The next frame request turns the
+//!   emitter on again once the cooldown (default 300 ms) has passed.
+//! - `Off` — dark until an explicit start (never activated, stopped, or a
+//!   device such as always-on hardware that is not ours to control).
 //!
 //! All methods take `now: Instant` from the caller, so the machine is fully
 //! deterministic under a mock clock and holds no clock of its own.
 //!
-//! Two invariants carry the safety and the fix:
+//! Two invariants carry the safety:
 //!
-//! 1. **The on-budget never resets while already on.** Re-arming or a
-//!    verify-readiness request during an on-window is a no-op; a fresh
-//!    budget starts only after a force-off plus a cooldown (or an explicit
-//!    verification window entry, which is a deliberate, user-initiated
-//!    transition).
-//! 2. **Expiry is re-evaluated every tick.** A force-off write that fails
+//! 1. **Only recorded demand keeps an on-window open.**
+//!    [`EmitterCycle::note_demand`] is the one way to push the idle deadline
+//!    out; turning on while already on ([`EmitterCycle::activate`]) extends
+//!    nothing. What counts as demand is the caller's to say, and the capture
+//!    one layer up (`live_capture`) records three things: every frame pull,
+//!    the start of a capture, and the entry into a verification. The last
+//!    two are not frames being read but an announcement that they are about
+//!    to be, so a caller that announces and then pulls nothing holds the
+//!    emitter for one idle limit, each time it does so. Nothing in this
+//!    machine tells an announcement from a pull.
+//! 2. **Idleness is re-evaluated every tick.** A force-off write that fails
 //!    leaves the phase `On`, so the next tick returns [`CycleAction::Expire`]
 //!    again and the caller retries — the watchdog never switches itself off.
 
 use std::time::{Duration, Instant};
 
-/// Default off-window between on-windows, in milliseconds.
+/// Default dark gap between a forced-off and the next turn-on, in
+/// milliseconds.
 pub const DEFAULT_COOLDOWN_MS: u32 = 300;
 
-/// Default continuous-on budget, in milliseconds (spec §4.10.2; quirks may
-/// override via `[emitter.lifecycle] max_on_ms`).
-pub const DEFAULT_MAX_ON_MS: u32 = 2000;
+/// Default idle limit, in milliseconds: the longest the emitter stays on
+/// with no frame being requested (spec §4.10.2; quirks may override via
+/// `[emitter.lifecycle] idle_off_ms`, within the range
+/// `namtor_hwdb::quirks::LifecycleCfg` gives).
+pub const DEFAULT_IDLE_OFF_MS: u32 = 2000;
 
-/// Which phase of the duty cycle the emitter is in.
+/// Which phase the emitter is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CyclePhase {
-    /// Not cycling: never activated, or deactivated by stop/drop.
+    /// Dark until an explicit start: never activated, or stopped.
     Off,
-    /// Illuminated; the continuous-on budget is running.
+    /// Illuminated, for as long as frames keep being requested.
     On,
-    /// Dark; waiting out the cooldown before the next on-window.
+    /// Dark after a forced-off; waiting out the cooldown before a frame
+    /// request may turn the emitter on again.
     Cooldown,
 }
 
-/// What [`DutyCycler::tick`] asks the caller to do. The caller performs the
-/// device write and reports the outcome back through [`DutyCycler::activate`]
-/// or [`DutyCycler::force_off`]; the machine never touches the device itself.
+/// What [`EmitterCycle::tick`] asks the caller to do. The caller performs the
+/// device write and reports the outcome back through
+/// [`EmitterCycle::activate`] or [`EmitterCycle::force_off`]; the machine
+/// never touches the device itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CycleAction {
     /// Nothing to do.
     None,
-    /// The continuous-on budget has expired. The caller must force the
-    /// emitter off; on success it records the transition with
-    /// [`DutyCycler::force_off`]. On failure the phase stays `On`, so the
-    /// next tick returns `Expire` again and the write is retried.
+    /// Nothing has asked for a frame for longer than the idle limit. The
+    /// caller must force the emitter off; on success it records the
+    /// transition with [`EmitterCycle::force_off`]. On failure the phase
+    /// stays `On`, so the next tick returns `Expire` again and the write is
+    /// retried.
     Expire,
     /// The cooldown has elapsed. The caller may turn the emitter on; on
-    /// success it records the transition with [`DutyCycler::activate`]. On
+    /// success it records the transition with [`EmitterCycle::activate`]. On
     /// failure the phase stays `Cooldown`, so the next tick returns `Rearm`
     /// again and the write is retried.
     Rearm,
@@ -77,34 +99,37 @@ enum CycleState {
     Off {
         since: Option<Instant>,
     },
+    /// `since` is the turn-on; `demand` is the latest frame request, which
+    /// the idle limit counts from.
     On {
         since: Instant,
+        demand: Instant,
     },
     Cooldown {
         since: Instant,
     },
 }
 
-/// The duty-cycle state machine. Pure: all time comes in as parameters.
+/// The emitter on/off state machine. Pure: all time comes in as parameters.
 #[derive(Debug, Clone, Copy)]
-pub struct DutyCycler {
-    max_on_ms: u32,
+pub struct EmitterCycle {
+    idle_off_ms: u32,
     cooldown_ms: u32,
     state: CycleState,
 }
 
-impl DutyCycler {
-    pub fn new(max_on_ms: u32, cooldown_ms: u32) -> Self {
+impl EmitterCycle {
+    pub fn new(idle_off_ms: u32, cooldown_ms: u32) -> Self {
         Self {
-            max_on_ms,
+            idle_off_ms,
             cooldown_ms,
             state: CycleState::Off { since: None },
         }
     }
 
-    /// Configured continuous-on budget, for transition diagnostics.
-    pub fn max_on_ms(&self) -> u32 {
-        self.max_on_ms
+    /// Configured idle limit, for transition diagnostics.
+    pub fn idle_off_ms(&self) -> u32 {
+        self.idle_off_ms
     }
 
     /// Configured cooldown, for transition diagnostics.
@@ -112,8 +137,8 @@ impl DutyCycler {
         self.cooldown_ms
     }
 
-    fn max_on(&self) -> Duration {
-        Duration::from_millis(u64::from(self.max_on_ms))
+    fn idle_off(&self) -> Duration {
+        Duration::from_millis(u64::from(self.idle_off_ms))
     }
 
     fn cooldown(&self) -> Duration {
@@ -149,20 +174,47 @@ impl DutyCycler {
     /// Time the emitter has been on in the current window, if it is on.
     pub fn on_elapsed(&self, now: Instant) -> Option<Duration> {
         match self.state {
-            CycleState::On { since } => Some(now.saturating_duration_since(since)),
+            CycleState::On { since, .. } => Some(now.saturating_duration_since(since)),
             _ => None,
         }
     }
 
-    /// Record a successful turn-on with a fresh budget.
+    /// Time since a frame was last requested, if the emitter is on.
+    pub fn idle_elapsed(&self, now: Instant) -> Option<Duration> {
+        match self.state {
+            CycleState::On { demand, .. } => Some(now.saturating_duration_since(demand)),
+            _ => None,
+        }
+    }
+
+    /// How much longer the emitter may stay on if nothing asks for a frame,
+    /// if it is on. `ZERO` once the idle limit has been reached.
+    pub fn idle_left(&self, now: Instant) -> Option<Duration> {
+        self.idle_elapsed(now)
+            .map(|idle| self.idle_off().saturating_sub(idle))
+    }
+
+    /// Record a successful turn-on. The turn-on counts as the window's first
+    /// frame request: whoever lit the emitter is about to read.
     ///
-    /// A no-op while already `On`: the live budget is retained and never
-    /// resets while the emitter is illuminated.
+    /// A no-op while already `On`: turning on again is not demand.
     pub fn activate(&mut self, now: Instant) {
         if matches!(self.state, CycleState::On { .. }) {
             return;
         }
-        self.state = CycleState::On { since: now };
+        self.state = CycleState::On {
+            since: now,
+            demand: now,
+        };
+    }
+
+    /// Record that a frame is being requested. While `On` this is what keeps
+    /// the emitter lit; in any other phase there is no window to keep open
+    /// and it does nothing.
+    pub fn note_demand(&mut self, now: Instant) {
+        if let CycleState::On { since, .. } = self.state {
+            self.state = CycleState::On { since, demand: now };
+        }
     }
 
     /// Record a successful force-off: `On` → `Cooldown`. A no-op when not
@@ -193,9 +245,10 @@ impl DutyCycler {
     pub fn tick(&mut self, now: Instant) -> CycleAction {
         match self.state {
             CycleState::Off { .. } => CycleAction::None,
-            // Strictly after: a window of exactly max_on_ms is still legal.
-            CycleState::On { since } => {
-                if now.saturating_duration_since(since) > self.max_on() {
+            // Strictly after: exactly idle_off_ms without a request is still
+            // legal.
+            CycleState::On { demand, .. } => {
+                if now.saturating_duration_since(demand) > self.idle_off() {
                     CycleAction::Expire
                 } else {
                     CycleAction::None
@@ -228,12 +281,14 @@ mod tests {
         Duration::from_millis(m)
     }
 
-    fn cycler(max_on_ms: u64, cooldown_ms: u64) -> DutyCycler {
-        DutyCycler::new(max_on_ms as u32, cooldown_ms as u32)
+    fn cycler(idle_off_ms: u64, cooldown_ms: u64) -> EmitterCycle {
+        EmitterCycle::new(idle_off_ms as u32, cooldown_ms as u32)
     }
 
+    /// With nobody asking for frames the window ends strictly after the idle
+    /// limit. The turn-on itself counts as the first request.
     #[test]
-    fn budget_expires_strictly_after_max_on() {
+    fn an_on_window_expires_strictly_after_the_idle_limit() {
         let t0 = epoch();
         let mut c = cycler(2000, 300);
         c.activate(t0);
@@ -243,9 +298,100 @@ mod tests {
         assert_eq!(
             c.tick(t0 + ms(2000)),
             CycleAction::None,
-            "expiry is strictly after max_on, not at it"
+            "expiry is strictly after the idle limit, not at it"
         );
         assert_eq!(c.tick(t0 + ms(2001)), CycleAction::Expire);
+    }
+
+    /// Issue #46: a frame request pushes the idle deadline out, so the limit
+    /// counts from the last request and not from the turn-on.
+    #[test]
+    fn a_frame_request_pushes_the_idle_deadline_out() {
+        let t0 = epoch();
+        let mut c = cycler(2000, 300);
+        c.activate(t0);
+
+        c.note_demand(t0 + ms(1500));
+        assert_eq!(
+            c.tick(t0 + ms(2001)),
+            CycleAction::None,
+            "2001 ms after the turn-on, but 501 ms after the last request"
+        );
+        assert_eq!(c.tick(t0 + ms(3500)), CycleAction::None, "2000 ms idle");
+        assert_eq!(c.tick(t0 + ms(3501)), CycleAction::Expire, "2001 ms idle");
+    }
+
+    /// Issue #46: a session stays on for as long as frames are requested,
+    /// however long that is, and ends once they stop. Frame requests every
+    /// 33 ms (30 fps) for ten minutes.
+    #[test]
+    fn a_session_stays_on_for_as_long_as_frames_are_requested() {
+        let t0 = epoch();
+        let mut c = cycler(2000, 300);
+        c.activate(t0);
+
+        let mut last_request = t0;
+        for step in 1..=18_182 {
+            let t = t0 + ms(33 * step);
+            c.note_demand(t);
+            assert_eq!(
+                c.tick(t),
+                CycleAction::None,
+                "the window must not end {} ms in, with frames still requested",
+                33 * step
+            );
+            last_request = t;
+        }
+
+        assert_eq!(c.on_elapsed(last_request), Some(ms(33 * 18_182)));
+        assert_eq!(c.tick(last_request + ms(2000)), CycleAction::None);
+        assert_eq!(
+            c.tick(last_request + ms(2001)),
+            CycleAction::Expire,
+            "once the requests stop, the idle limit ends the window"
+        );
+    }
+
+    /// A request for a frame cannot turn the emitter on by itself, and it
+    /// must not disturb a cooldown that is running.
+    #[test]
+    fn a_frame_request_outside_an_on_window_changes_nothing() {
+        let t0 = epoch();
+        let mut c = cycler(2000, 300);
+        c.note_demand(t0);
+        assert_eq!(c.phase(), CyclePhase::Off, "never activated");
+
+        c.activate(t0);
+        c.force_off(t0 + ms(100));
+        c.note_demand(t0 + ms(350));
+        assert_eq!(c.phase(), CyclePhase::Cooldown);
+        assert_eq!(
+            c.tick(t0 + ms(399)),
+            CycleAction::None,
+            "the cooldown is still anchored at the force-off"
+        );
+        assert_eq!(c.tick(t0 + ms(400)), CycleAction::Rearm);
+    }
+
+    #[test]
+    fn idle_left_counts_down_from_the_last_request() {
+        let t0 = epoch();
+        let mut c = cycler(2000, 300);
+        assert_eq!(c.idle_left(t0), None, "not on");
+        c.activate(t0);
+        assert_eq!(c.idle_left(t0 + ms(500)), Some(ms(1500)));
+
+        c.note_demand(t0 + ms(1900));
+        assert_eq!(c.idle_elapsed(t0 + ms(2000)), Some(ms(100)));
+        assert_eq!(c.idle_left(t0 + ms(2000)), Some(ms(1900)));
+        assert_eq!(
+            c.idle_left(t0 + ms(9000)),
+            Some(Duration::ZERO),
+            "never negative"
+        );
+
+        c.force_off(t0 + ms(9000));
+        assert_eq!(c.idle_left(t0 + ms(9001)), None);
     }
 
     #[test]
@@ -260,11 +406,12 @@ mod tests {
         assert_eq!(c.tick(t0 + ms(2300)), CycleAction::Rearm, "300 >= 300");
     }
 
-    /// The core safety invariant: re-arming (or any call that would turn the
-    /// emitter on) while already on must NOT restart the continuous-on
-    /// budget. Otherwise a chatty caller could keep the emitter lit forever.
+    /// Turning on while already on is not demand: only
+    /// [`EmitterCycle::note_demand`] keeps a window open. Which calls record
+    /// demand is the capture's decision, one layer up; this machine only
+    /// makes sure that a turn-on is not one by accident.
     #[test]
-    fn activate_while_on_does_not_reset_budget() {
+    fn activating_while_on_is_not_demand() {
         let t0 = epoch();
         let mut c = cycler(2000, 300);
         c.activate(t0);
@@ -274,61 +421,7 @@ mod tests {
         assert_eq!(
             c.tick(t0 + ms(2001)),
             CycleAction::Expire,
-            "budget still anchored at t0 despite re-activate calls"
-        );
-    }
-
-    /// Regression for issue #30: a 10-second session must duty-cycle, not go
-    /// permanently dark after the first 2 s. Simulated frame pulls every
-    /// 33 ms (30 fps); on Expire the caller forces off, on Rearm it turns on.
-    #[test]
-    fn ten_second_session_duty_cycles_instead_of_going_dark() {
-        let t0 = epoch();
-        let mut c = cycler(2000, 300);
-        c.activate(t0);
-
-        let mut expires = 0u32;
-        let mut rearms = 0u32;
-        let mut last_rearm_ms = 0u64;
-        let mut on_since_ms = 0u64;
-        let mut longest_on_ms = 0u64;
-
-        for step in 0..=303 {
-            let t = t0 + ms(33 * step);
-            match c.tick(t) {
-                CycleAction::None => {}
-                CycleAction::Expire => {
-                    expires += 1;
-                    longest_on_ms = longest_on_ms.max(33 * step - on_since_ms);
-                    on_since_ms = 0;
-                    c.force_off(t);
-                }
-                CycleAction::Rearm => {
-                    rearms += 1;
-                    last_rearm_ms = 33 * step;
-                    on_since_ms = 33 * step;
-                    c.activate(t);
-                }
-            }
-        }
-
-        assert!(
-            expires >= 3,
-            "10 s with a 2 s budget must expire at least 3 times, got {expires}"
-        );
-        assert!(
-            rearms >= 3,
-            "the emitter must come back after each expiry, got {rearms} re-arms"
-        );
-        assert!(
-            last_rearm_ms >= 9000,
-            "the emitter must be illuminated again inside the final second (issue #30: \
-             it went dark forever after 2 s); last re-arm at {last_rearm_ms} ms"
-        );
-        assert!(
-            longest_on_ms <= 2000 + 33,
-            "every on-window respects max_on (+ one frame interval for detection): \
-             {longest_on_ms} ms"
+            "the idle limit still counts from t0 despite the re-activate calls"
         );
     }
 
@@ -392,8 +485,8 @@ mod tests {
         assert_eq!(c2.rearm_allowed_in(t0), Duration::ZERO);
     }
 
-    /// While `On` there is never a wait to report: the caller treats the
-    /// on-phase as a no-op (budget retained) before consulting the wait.
+    /// While `On` there is never a wait to report: the caller handles the
+    /// on-phase (nothing to turn on) before consulting the wait.
     #[test]
     fn rearm_allowed_in_is_zero_while_on() {
         let t0 = epoch();
@@ -403,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn deactivate_then_activate_starts_a_fresh_budget_without_cooldown() {
+    fn deactivate_then_activate_starts_a_fresh_window_without_cooldown() {
         let t0 = epoch();
         let mut c = cycler(2000, 300);
         c.activate(t0);
@@ -411,7 +504,7 @@ mod tests {
         c.deactivate(t0 + ms(1000));
         assert_eq!(c.phase(), CyclePhase::Off);
 
-        // The fresh budget starts at the activate, but the cooldown wait is
+        // The fresh window starts at the activate, but the cooldown wait is
         // measured from the deactivate stamp.
         assert_eq!(c.rearm_allowed_in(t0 + ms(1050)), ms(250));
         let t2 = t0 + ms(4000);
@@ -460,10 +553,10 @@ mod tests {
         assert_eq!(c.tick(t0 + ms(300)), CycleAction::Rearm);
     }
 
-    /// Default constants match the plan: 300 ms cooldown, 2000 ms on-budget.
+    /// 300 ms cooldown, 2000 ms idle limit (spec §4.10.2).
     #[test]
-    fn defaults_match_the_plan() {
+    fn defaults_match_the_spec() {
         assert_eq!(DEFAULT_COOLDOWN_MS, 300);
-        assert_eq!(DEFAULT_MAX_ON_MS, 2000);
+        assert_eq!(DEFAULT_IDLE_OFF_MS, 2000);
     }
 }

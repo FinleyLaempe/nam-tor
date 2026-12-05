@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::daemon::CaptureFactory;
 use crate::emitter_cycle::{
-    CycleAction, CyclePhase, DutyCycler, DEFAULT_COOLDOWN_MS, DEFAULT_MAX_ON_MS,
+    CycleAction, CyclePhase, EmitterCycle, DEFAULT_COOLDOWN_MS, DEFAULT_IDLE_OFF_MS,
 };
 use crate::lifecycle::{Clock, SystemClock};
 use crate::DaemonError;
@@ -20,8 +20,8 @@ use namtor_camera::inventory::{
 use namtor_camera::resume::{ReconcileOutcome, Reconciler, SleepEvent};
 use namtor_camera::watchdog::force_off_lib;
 use namtor_capture::ir_uvc::IrUvc;
-use namtor_capture::source::CaptureSource;
-use namtor_hwdb::quirks::EmitterCfg;
+use namtor_capture::source::{CaptureError, CaptureSource};
+use namtor_hwdb::quirks::{EmitterCfg, LifecycleCfg};
 use namtor_uvc::probe::{SafeXu, XuTransport};
 
 /// Keeps "another program has the camera" typed on its way out of the
@@ -87,9 +87,73 @@ fn open_selected_camera(
     let meta_dev = cam.metadata_node.as_ref().map(|n| &n.dev_path);
 
     let emitter_cfg = cam.quirks_entry.as_ref().map(|e| &e.emitter);
-    let emitter = match activate_emitter(dev, emitter_cfg, state_path) {
+    let caps = namtor_capture::source::SourceCaps {
+        spectrum: namtor_capture::source::Spectrum::Ir,
+        format: namtor_capture::frame::PixFmt::Grey8,
+        width: cam.width,
+        height: cam.height,
+        fps: cam.fps,
+        has_metadata: meta_dev.is_some(),
+    };
+    let source = open_capture(
+        dev,
+        || {
+            namtor_capture::ir_uvc::V4l2IrStream::open(
+                dev,
+                meta_dev.map(|p| p.as_path()),
+                cam.width,
+                cam.height,
+            )
+        },
+        caps,
+        || activate_emitter(dev, emitter_cfg, state_path),
+        emitter_cfg,
+    )?;
+    Ok(Box::new(source) as Box<dyn CaptureSource>)
+}
+
+/// Opens a capture in three steps: take the camera, light the emitter, start
+/// the stream (issue #59).
+///
+/// **Take first**, because the emitter control is the device's and not the
+/// opener's. A camera streams for one holder at a time, and the driver says
+/// so (EBUSY) when the format is set or the buffers are requested: the open
+/// and the take. Arming writes the control, off and then on, and the guard
+/// writes it off again when it is dropped. An open that armed before it had
+/// the camera, and was then refused it, had switched off the emitter of
+/// whoever did hold the camera, whose own guard went on believing it lit.
+/// So nothing is written until the buffers are this opener's, and from then
+/// on nobody else can be streaming.
+///
+/// **Light before the stream starts**, because a control write on a running
+/// stream costs the reference camera a blackout of about 390 ms and leaves
+/// the ring full of frames from before the turn-on. Written first, the
+/// control is in place when the first frame is exposed: no frame of this
+/// stream predates it, and there is nothing to drain.
+///
+/// A stream that then will not start (no bandwidth, the device gone) has
+/// left the emitter lit with nobody to read under it: it is forced off again
+/// and the camera given back before the failure is reported. That is a write
+/// to a camera nobody else holds. `dev` is for the log only.
+fn open_capture<S, T>(
+    dev: &Path,
+    open_stream: impl FnOnce() -> Result<S, namtor_capture::source::CaptureError>,
+    caps: namtor_capture::source::SourceCaps,
+    arm: impl FnOnce() -> Result<EmitterGuard<T>, EmitterOpenError>,
+    emitter_cfg: Option<&EmitterCfg>,
+) -> Result<EmitterSource<S, namtor_capture::ir_uvc::ParityPolicy, T>, crate::DaemonError>
+where
+    S: namtor_capture::ir_uvc::Streamer,
+    T: XuTransport + Send + 'static,
+{
+    let streamer = open_stream().map_err(capture_err)?;
+    let mut source =
+        namtor_capture::ir_uvc::IrUvc::new(streamer, namtor_capture::ir_uvc::ParityPolicy, caps);
+    source.take().map_err(capture_err)?;
+
+    let emitter = match arm() {
         Ok(guard) => guard,
-        // N2: the watchdog is what enforces the on-cap when no frame pull
+        // N2: the watchdog is what darkens the emitter when no frame pull
         // ever comes (the 30 s warm window, a blocked pull). A capture that
         // opened without it would degrade to exactly the pre-watchdog
         // behaviour, invisibly — fail the open instead of swallowing it.
@@ -97,8 +161,9 @@ fn open_selected_camera(
             tracing::warn!(
                 error = %e,
                 dev = %dev.display(),
-                "emitter watchdog unavailable; failing the capture open (on-cap unenforceable)"
+                "emitter watchdog unavailable; failing the capture open (idle-off unenforceable)"
             );
+            source.stop();
             return Err(crate::DaemonError::Capture(e));
         }
         Err(EmitterOpenError::Activation(e)) => {
@@ -108,51 +173,42 @@ fn open_selected_camera(
     };
     tracing::info!(protection = ?emitter.protection_level(), "emitter ready");
 
-    let streamer = namtor_capture::ir_uvc::V4l2IrStream::open(
-        dev,
-        meta_dev.map(|p| p.as_path()),
-        cam.width,
-        cam.height,
-    )
-    .map_err(capture_err)?;
-    let caps = namtor_capture::source::SourceCaps {
-        spectrum: namtor_capture::source::Spectrum::Ir,
-        format: namtor_capture::frame::PixFmt::Grey8,
-        width: cam.width,
-        height: cam.height,
-        fps: cam.fps,
-        has_metadata: meta_dev.is_some(),
-    };
-    let mut source =
-        namtor_capture::ir_uvc::IrUvc::new(streamer, namtor_capture::ir_uvc::ParityPolicy, caps);
-    source.start().map_err(capture_err)?;
-    Ok(Box::new(EmitterSource::new(source, emitter)) as Box<dyn CaptureSource>)
+    if let Err(e) = source.stream_on() {
+        // Dark first, while the camera is still this opener's. Should the
+        // write fail, the guard's drop tries once more on the way out.
+        emitter.disarm();
+        source.stop();
+        return Err(capture_err(e));
+    }
+    Ok(EmitterSource::new(source, emitter))
 }
 
-/// Owns the IR emitter for one open capture and duty-cycles it (spec
-/// §4.10.2, issue #30).
+/// Owns the IR emitter for one open capture: on while a measurement reads
+/// frames, dark otherwise (spec §4.10.2, issues #30 and #46).
 ///
-/// The emitter is on in bounded windows of at most `max_on_ms` (default
-/// 2000, from quirks), separated by a cooldown of [`DEFAULT_COOLDOWN_MS`].
-/// Two enforcement paths share one serialized state ([`Shared`]):
+/// A frame request keeps the emitter on, for as long as the requests keep
+/// coming — there is no cap on the length of a measurement. What is bounded
+/// is on-time with nobody reading: once nothing has asked for a frame for
+/// `idle_off_ms` (default 2000, from quirks) the emitter is forced off, and
+/// it comes back, after a cooldown of [`DEFAULT_COOLDOWN_MS`], with the next
+/// request. Two paths share one serialized state ([`Shared`]):
 ///
-/// - **Frame demand** (`duty_tick` before every pull, `rearm` on start,
-///   `ensure_on` on verify entry) runs the full duty cycle: expiry forces
-///   off, cooldown elapses, re-arm happens *only here* — the background
-///   never re-arms without active frame demand.
-/// - **The off-only watchdog thread** exists for the phases where no pull
-///   ever comes (the 30 s warm window, an indefinitely blocked
-///   `next_frame`): it waits out the on-budget deadline and performs the
-///   force-off itself. It can only ever darken; it exits and is joined on
-///   drop. Deadlines are exact; a [`WATCHDOG_POLL`] wait bounds how far a
-///   wake can overshoot (plus normal scheduler/ioctl latency) — no unbounded
-///   on state, no hard-realtime promise.
+/// - **Frame demand** (`frame_requested` before every pull, `rearm` on
+///   start, `ensure_on` on verify entry) records the request and is the only
+///   path that ever turns the emitter on — the background never re-arms.
+/// - **The off-only watchdog thread** ends an on-window nobody is reading
+///   from: the 30 s warm window after an authentication, an indefinitely
+///   blocked `next_frame`, a consumer that stalled. It can only ever darken;
+///   it exits and is joined on drop. Deadlines are exact; a
+///   [`WATCHDOG_POLL`] wait bounds how far a wake can overshoot (plus normal
+///   scheduler/ioctl latency) — no unbounded idle on-state, no hard-realtime
+///   promise.
 ///
 /// Failure semantics:
 ///
-/// - A force-off write that fails leaves the phase `On`, so *both* paths
-///   keep retrying — the watchdog at poll granularity, the frame path per
-///   pull — and `Drop` is the final backstop.
+/// - A force-off write that fails leaves the phase `On`, so the watchdog
+///   keeps retrying at poll granularity for as long as nothing asks for a
+///   frame, and `Drop` is the final backstop.
 /// - A turn-on write that fails fails closed: the emitter stays dark and
 ///   retries are paced by the cooldown (re-anchored on each failure), so
 ///   verification sees dark frames rather than mislabelled ones.
@@ -162,6 +218,45 @@ fn open_selected_camera(
 /// - A watchdog thread spawn that fails fails the guard (and the capture
 ///   open, via [`activate_emitter`]'s caller): the emitter is darkened
 ///   first, never left lit by an open that silently degraded.
+/// - A watchdog thread that has ended ends the capture: the frame-demand
+///   path sees it, forces the emitter off, never lights it again and fails
+///   every request from then on (`fail_closed_if_unguarded`). It only ever
+///   keeps a window open, so without the watchdog nothing would close one.
+///
+/// One writer (issue #59). The control belongs to the device, not to a
+/// guard, and one daemon can hold several guards for one camera: an
+/// enrollment that sits stopped on its review page, an authentication that
+/// measures meanwhile. What keeps them from switching each other's light off
+/// is that only the capture that holds the camera writes the control. A
+/// capture takes the camera's buffers before it writes, when it is opened
+/// ([`open_capture`]) and when it is resumed; a camera gives its buffers to
+/// one holder at a time; a stop darkens before it gives them back; and a
+/// guard that is dark by its own last write writes nothing more, not even
+/// when it is dropped. The one writer left without the camera is the
+/// watchdog finishing a stop whose force-off failed: an emitter that may be
+/// lit and unseen outweighs a measurement that may be running.
+///
+/// The guard does not read the control back, per frame or now and then. It
+/// was weighed and left out:
+///
+/// - With one writer at a time the guard's own record is the control's
+///   value. The case that showed otherwise, an open that armed and was then
+///   refused the camera, no longer writes.
+/// - Only one of the two mismatches could be acted on. "Recorded on, reads
+///   off" could be lit again. "Recorded dark, reads on" must be left alone:
+///   it is another capture measuring, and a guard enforcing its own record
+///   there would be #59 again.
+/// - The one that is left fails safe unaided. An emitter something else
+///   switched off gives dark frames, which match nobody and enrol nothing,
+///   and the next stop and start writes the control afresh.
+/// - A read is a control transfer on a streaming camera, about once a second
+///   for every scan and authentication on every device in the quirk table,
+///   and a firmware need not echo the payload byte for byte. Lighting the
+///   emitter again on a mismatch that is only an echo would bring back the
+///   off/on cycle #46 removed. None of it has been measured on a device.
+///
+/// Should a writer outside the daemon turn up in practice, the place for a
+/// check is `frame_requested`, rate-limited on the guard's own clock.
 ///
 /// Serialization and timing (accepted limitation, review N3): both paths run
 /// their XU control transfers while holding the shared mutex, so a slow or
@@ -176,7 +271,7 @@ struct EmitterGuard<T: XuTransport + Send + 'static> {
     watchdog: Option<JoinHandle<()>>,
 }
 
-/// Watchdog poll granularity. The on-budget deadline itself is exact; this
+/// Watchdog poll granularity. The idle deadline itself is exact; this
 /// bounds only how long a wake can overshoot it (plus normal scheduler and
 /// ioctl latency). Not a hard-realtime promise.
 const WATCHDOG_POLL: Duration = Duration::from_millis(50);
@@ -191,10 +286,13 @@ const TRANSITION_WAIT_CAP: Duration = Duration::from_secs(1);
 /// transition every queued buffer may hold a frame captured before the write
 /// landed.
 const RING_DEPTH: usize = 4;
-/// Frames discarded after each emitter control transition: **all**
-/// `RING_DEPTH` buffers may hold frames captured before the write landed
-/// (the consumer can stall between pulls), so the drain must empty the
-/// whole ring — `RING_DEPTH - 1` would let the last pre-write frame through.
+/// Frames discarded after each emitter control transition on a stream that
+/// is running (an idle force-off, the re-arm that follows it on frame
+/// demand or on verify entry): **all** `RING_DEPTH` buffers may hold frames
+/// captured before the write landed (the consumer can stall between pulls),
+/// so the drain must empty the whole ring — `RING_DEPTH - 1` would let the
+/// last pre-write frame through. An open and a resume write the control
+/// before the stream starts and have nothing to discard.
 const TRANSITION_DISCARD_FRAMES: usize = RING_DEPTH;
 
 type SharedLock<T> = std::sync::Arc<(std::sync::Mutex<Shared<T>>, std::sync::Condvar)>;
@@ -205,7 +303,7 @@ struct Shared<T: XuTransport> {
     xu: Option<Box<SafeXu<T>>>,
     cfg: Option<EmitterCfg>,
     outcome: ApplyOutcome,
-    cycle: DutyCycler,
+    cycle: EmitterCycle,
     /// Flood control for repeated failed control writes: warn on the first
     /// failure of an episode, debug afterwards; reset on any success.
     write_failure_warned: bool,
@@ -215,12 +313,20 @@ struct Shared<T: XuTransport> {
     /// possibly-lit; the watchdog then enforces it like an on-window until a
     /// force-off succeeds. The frame-demand path never re-arms out of it
     /// without going through a turn-on (whose `apply_on_gated` force-offs
-    /// first), so the cap is honoured throughout.
+    /// first), so no window is ever opened on a state nobody knows.
     unknown_lit: bool,
     /// Monotonic count of successful control transitions (turn-on or
     /// force-off, from any path). Frame consumers diff it to flush the
     /// buffered frames that predate each write.
     transitions: u64,
+    /// A frame pull has begun and not returned. Only tells the two reasons
+    /// for an idle expiry apart in the log: a pull that hangs is a camera
+    /// that stopped delivering, not a capture nobody reads.
+    pull_in_flight: bool,
+    /// The watchdog thread has ended without having been told to. Nothing
+    /// would darken an unread emitter any more, so this guard never lights
+    /// it again (see [`EmitterGuard::fail_closed_if_unguarded`]).
+    unguarded: bool,
     clock: Box<dyn Clock + Send + Sync>,
     poll: Duration,
     shutdown: bool,
@@ -228,7 +334,7 @@ struct Shared<T: XuTransport> {
 
 /// Locks the shared state. A poisoned mutex means a panic happened mid-write;
 /// the state may be stale, but continuing is the fail-safe choice: the
-/// watchdog keeps enforcing the cap and `Drop` still darkens.
+/// watchdog keeps enforcing the idle limit and `Drop` still darkens.
 fn lock_shared<T: XuTransport>(shared: &SharedLock<T>) -> std::sync::MutexGuard<'_, Shared<T>> {
     shared
         .0
@@ -242,7 +348,10 @@ impl<T: XuTransport> Shared<T> {
     }
 
     fn activatable(&self) -> bool {
-        self.outcome == ApplyOutcome::Activated && self.xu.is_some() && self.cfg.is_some()
+        self.outcome == ApplyOutcome::Activated
+            && self.xu.is_some()
+            && self.cfg.is_some()
+            && !self.unguarded
     }
 
     /// Log a failed control write: warn on the first failure of an episode,
@@ -257,7 +366,7 @@ impl<T: XuTransport> Shared<T> {
     }
 
     /// Attempt to turn the emitter on. On success, records the fresh
-    /// on-budget and a transition. Returns whether the device is now driven on.
+    /// on-window and a transition. Returns whether the device is now driven on.
     fn turn_on(&mut self) -> bool {
         if !self.activatable() {
             return false;
@@ -328,21 +437,66 @@ impl<T: XuTransport> Shared<T> {
         }
     }
 
-    /// On-budget expiry (watchdog or frame path): force off, log the
-    /// transition with the elapsed on-time.
+    /// Idle expiry (watchdog): force off, log how long nothing asked for a
+    /// frame and how long the window was open.
+    ///
+    /// Two events end here and they are not alike. Nobody reading is how the
+    /// window of every authentication ends once its capture is left open: a
+    /// line at info. A pull that began and has not returned is a camera that
+    /// stopped delivering under a measurement, and is said so, as a warning.
     fn expire_and_log(&mut self) {
-        let elapsed_ms = self
-            .cycle
-            .on_elapsed(self.now())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        if self.darken() {
+        let now = self.now();
+        let millis = |d: Option<Duration>| d.map(|d| d.as_millis() as u64).unwrap_or(0);
+        let idle_ms = millis(self.cycle.idle_elapsed(now));
+        let on_ms = millis(self.cycle.on_elapsed(now));
+        let idle_off_ms = self.cycle.idle_off_ms();
+        if !self.darken() {
+            return;
+        }
+        if self.pull_in_flight {
             tracing::warn!(
-                elapsed_ms = elapsed_ms,
-                max_on_ms = self.cycle.max_on_ms(),
-                "emitter on-budget expired; forced off (duty cycle, spec §4.10.2)"
+                waiting_ms = idle_ms,
+                on_ms = on_ms,
+                idle_off_ms = idle_off_ms,
+                "emitter forced off: a frame pull has not returned; the camera \
+                 has stopped delivering frames (spec §4.10.2)"
+            );
+        } else {
+            tracing::info!(
+                idle_ms = idle_ms,
+                on_ms = on_ms,
+                idle_off_ms = idle_off_ms,
+                "emitter forced off: no frame requested (spec §4.10.2)"
             );
         }
+    }
+
+    /// The watchdog thread is gone: darken, and never light again. Returns
+    /// the error every request for light or for a frame is answered with
+    /// from here on.
+    ///
+    /// A force-off that fails is tried again by the next request, there
+    /// being no watchdog left to retry it; `Drop` is the backstop as ever.
+    fn fail_closed_unguarded(&mut self) -> CaptureError {
+        if !self.unguarded {
+            self.unguarded = true;
+            tracing::error!(
+                "emitter watchdog thread has ended: nothing would darken an unread \
+                 emitter, so it is forced off and this capture fails"
+            );
+        }
+        if self.cycle.phase() == CyclePhase::On || self.unknown_lit {
+            let was_on = self.cycle.phase() == CyclePhase::On;
+            if self.darken() && was_on {
+                let now = self.now();
+                self.cycle.deactivate(now);
+            }
+        }
+        CaptureError::Device(
+            "the emitter watchdog is not running; the emitter is kept off and the capture \
+             cannot go on"
+                .into(),
+        )
     }
 
     /// Cooldown re-arm (frame path only): turn on, log the transition.
@@ -351,13 +505,59 @@ impl<T: XuTransport> Shared<T> {
         if self.turn_on() {
             tracing::info!(
                 cooldown_ms = self.cycle.cooldown_ms(),
-                "emitter re-armed after duty-cycle cooldown"
+                "emitter re-armed on frame demand"
             );
             true
         } else {
             false
         }
     }
+
+    /// What the watchdog does each time it wakes: darken an on-window that
+    /// nothing has read from for longer than the idle limit, and say how
+    /// long there is nothing to do.
+    fn watchdog_step(&mut self) -> WatchdogStep {
+        match self.cycle.phase() {
+            CyclePhase::On => {
+                let now = self.now();
+                if self.cycle.tick(now) == CycleAction::Expire {
+                    self.expire_and_log();
+                    if self.cycle.phase() == CyclePhase::On {
+                        // The force-off write failed: pace the retry
+                        // instead of hammering the device.
+                        WatchdogStep::Sleep(self.poll)
+                    } else {
+                        WatchdogStep::Darkened
+                    }
+                } else {
+                    let left = self.cycle.idle_left(now).unwrap_or(self.poll);
+                    WatchdogStep::Sleep(left.min(self.poll))
+                }
+            }
+            // Cooldown/Off: nothing to enforce — re-arm is never ours.
+            // Exception: an unknown-but-possibly-lit state left by a
+            // partially-applied failed turn-on whose follow-up force-off
+            // also failed. Enforce it like an on-window until a force-off
+            // succeeds.
+            _ if self.unknown_lit => {
+                if self.darken() {
+                    WatchdogStep::Darkened
+                } else {
+                    WatchdogStep::Sleep(self.poll)
+                }
+            }
+            _ => WatchdogStep::Sleep(self.poll),
+        }
+    }
+}
+
+/// Outcome of one [`Shared::watchdog_step`].
+enum WatchdogStep {
+    /// The emitter was just forced off. Waiters are told, and the state is
+    /// looked at again straight away.
+    Darkened,
+    /// Nothing to do for this long, unless woken earlier.
+    Sleep(Duration),
 }
 
 impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
@@ -370,10 +570,12 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
                     xu: None,
                     cfg,
                     outcome: ApplyOutcome::SkippedAlwaysOn,
-                    cycle: DutyCycler::new(DEFAULT_MAX_ON_MS, DEFAULT_COOLDOWN_MS),
+                    cycle: EmitterCycle::new(DEFAULT_IDLE_OFF_MS, DEFAULT_COOLDOWN_MS),
                     write_failure_warned: false,
                     unknown_lit: false,
                     transitions: 0,
+                    pull_in_flight: false,
+                    unguarded: false,
                     clock: Box::new(SystemClock),
                     poll: WATCHDOG_POLL,
                     shutdown: false,
@@ -391,7 +593,7 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
     /// # Errors
     ///
     /// Returns `Err` when the activated guard's watchdog thread cannot be
-    /// spawned: the on-cap would then be enforceable only on frame demand —
+    /// spawned: nothing would then end an on-window that nobody reads from —
     /// exactly the warm-window gap the watchdog exists to close. The emitter
     /// is darkened before failing (fail closed), and the caller must fail
     /// the capture open.
@@ -399,7 +601,7 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
         xu: Box<SafeXu<T>>,
         cfg: Option<EmitterCfg>,
         outcome: ApplyOutcome,
-        max_on_ms: u32,
+        idle_off_ms: u32,
         cooldown_ms: u32,
         clock: Box<dyn Clock + Send + Sync>,
         poll: Duration,
@@ -408,7 +610,7 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
             xu,
             cfg,
             outcome,
-            max_on_ms,
+            idle_off_ms,
             cooldown_ms,
             clock,
             poll,
@@ -425,7 +627,7 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
         xu: Box<SafeXu<T>>,
         cfg: Option<EmitterCfg>,
         outcome: ApplyOutcome,
-        max_on_ms: u32,
+        idle_off_ms: u32,
         cooldown_ms: u32,
         clock: Box<dyn Clock + Send + Sync>,
         poll: Duration,
@@ -435,10 +637,12 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
             xu: Some(xu),
             cfg,
             outcome,
-            cycle: DutyCycler::new(max_on_ms, cooldown_ms),
+            cycle: EmitterCycle::new(idle_off_ms, cooldown_ms),
             write_failure_warned: false,
             unknown_lit: false,
             transitions: 0,
+            pull_in_flight: false,
+            unguarded: false,
             clock,
             poll,
             shutdown: false,
@@ -452,8 +656,8 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
             match spawner(shared.clone()) {
                 Ok(handle) => Some(handle),
                 Err(e) => {
-                    // Fail closed (N2): without the watchdog the on-cap is
-                    // only enforced on frame demand, which is silently absent
+                    // Fail closed (N2): without the watchdog nothing ends an
+                    // on-window once frame demand stops, as it silently does
                     // during the warm window. Darken before refusing, so a
                     // capture open that fails here never leaves the emitter
                     // lit.
@@ -494,70 +698,109 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
         lock_shared(&self.shared)
     }
 
-    /// Frame path: run the duty-cycle machine. Returns the transitions
-    /// counter for the caller's buffered-frame flush.
-    fn duty_tick(&self) -> u64 {
+    /// Frame path, before every pull: the request is what keeps the emitter
+    /// on, and what turns it back on after the watchdog darkened it. The
+    /// pull lasts for as long as the returned [`PullInFlight`] is held; it
+    /// carries the transitions counter for the caller's buffered-frame
+    /// flush.
+    fn frame_requested(&self) -> Result<PullInFlight<'_, T>, CaptureError> {
+        self.fail_closed_if_unguarded()?;
         let cvar = &self.shared.1;
         let mut s = lock_shared(&self.shared);
         let now = s.now();
-        match s.cycle.tick(now) {
-            CycleAction::None => {}
-            CycleAction::Expire => {
-                s.expire_and_log();
-                cvar.notify_all();
+        s.cycle.note_demand(now);
+        s.pull_in_flight = true;
+        // With the request noted an on-window cannot be idle, so the one
+        // action left for this path is the re-arm. Ending an idle window is
+        // the watchdog's: a pull that comes late finds the emitter either
+        // darkened already, or lit and wanted again.
+        if s.cycle.tick(now) == CycleAction::Rearm {
+            // L1: a failed turn-on re-anchors the cooldown so the next
+            // retry is paced by the cooldown, not the frame rate.
+            if !s.rearm_after_cooldown() {
+                let now = s.now();
+                s.cycle.enter_cooldown(now);
             }
-            CycleAction::Rearm => {
-                // L1: a failed turn-on re-anchors the cooldown so the next
-                // retry is paced by the cooldown, not the frame rate.
-                if !s.rearm_after_cooldown() {
-                    let now = s.now();
-                    s.cycle.enter_cooldown(now);
-                }
-                cvar.notify_all();
-            }
+            cvar.notify_all();
         }
-        s.transitions
+        Ok(PullInFlight {
+            guard: self,
+            transitions: s.transitions,
+        })
+    }
+
+    /// Whether the watchdog thread has ended although nobody shut it down.
+    /// It leaves its loop on `shutdown` alone, which only `Drop` sets, so a
+    /// thread that is finished while the guard lives died: a panic in a
+    /// build that unwinds, or a defect in the loop.
+    fn watchdog_has_ended(&self) -> bool {
+        self.watchdog
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
+    /// The check every request for light or for a frame begins with (issue
+    /// #59). Since #46 the frame path only ever keeps an on-window open;
+    /// ending one is the watchdog's alone. With the watchdog gone a capture
+    /// would light the emitter and leave it lit when the reading stops,
+    /// unseen. So the capture ends instead: the emitter is forced off, is
+    /// not lit again, and the request fails. Looking costs one atomic read.
+    fn fail_closed_if_unguarded(&self) -> Result<(), CaptureError> {
+        if !self.watchdog_has_ended() {
+            return Ok(());
+        }
+        Err(self.lock().fail_closed_unguarded())
     }
 
     /// Start path (resume after stop): wait out any remaining cooldown
-    /// (bounded), then re-arm with a fresh budget. A no-op while already on
-    /// (e.g. a stop whose force-off failed): the stale budget expires on the
-    /// first tick instead.
-    fn rearm(&self) -> u64 {
+    /// (bounded), then re-arm with a fresh window. While already on (the
+    /// first start, or a stop whose force-off failed) there is nothing to
+    /// write: frames are about to be read, which is demand.
+    fn rearm(&self) -> Result<u64, CaptureError> {
+        self.fail_closed_if_unguarded()?;
         let cvar = &self.shared.1;
         if !self.wait_for_rearm_allowed(cvar) {
-            return self.lock().transitions;
-        }
-        let mut s = lock_shared(&self.shared);
-        if s.outcome != ApplyOutcome::Activated || s.cycle.phase() == CyclePhase::On {
-            return s.transitions;
-        }
-        if !s.rearm_after_cooldown() {
-            let now = s.now();
-            s.cycle.enter_cooldown(now);
-        }
-        cvar.notify_all();
-        s.transitions
-    }
-
-    /// Verify path: wait out any remaining cooldown (bounded), then turn on
-    /// with a fresh budget. A no-op while already on: **the live on-budget is
-    /// retained and never resets while the emitter is illuminated**.
-    fn ensure_on(&self) -> u64 {
-        let cvar = &self.shared.1;
-        if !self.wait_for_rearm_allowed(cvar) {
-            return self.lock().transitions;
+            return Ok(self.lock().transitions);
         }
         let mut s = lock_shared(&self.shared);
         if s.cycle.phase() == CyclePhase::On {
-            return s.transitions;
+            let now = s.now();
+            s.cycle.note_demand(now);
+            return Ok(s.transitions);
+        }
+        if s.outcome != ApplyOutcome::Activated {
+            return Ok(s.transitions);
         }
         if !s.rearm_after_cooldown() {
             let now = s.now();
             s.cycle.enter_cooldown(now);
         }
         cvar.notify_all();
-        s.transitions
+        Ok(s.transitions)
+    }
+
+    /// Verify path: wait out any remaining cooldown (bounded), then turn on
+    /// with a fresh window. While already on the control is not rewritten;
+    /// the verification that is about to read frames is demand, so it does
+    /// not start in a window the watchdog is a moment away from ending.
+    fn ensure_on(&self) -> Result<u64, CaptureError> {
+        self.fail_closed_if_unguarded()?;
+        let cvar = &self.shared.1;
+        if !self.wait_for_rearm_allowed(cvar) {
+            return Ok(self.lock().transitions);
+        }
+        let mut s = lock_shared(&self.shared);
+        if s.cycle.phase() == CyclePhase::On {
+            let now = s.now();
+            s.cycle.note_demand(now);
+            return Ok(s.transitions);
+        }
+        if !s.rearm_after_cooldown() {
+            let now = s.now();
+            s.cycle.enter_cooldown(now);
+        }
+        cvar.notify_all();
+        Ok(s.transitions)
     }
 
     /// Bounded wait until a turn-on is allowed (full cooldown honoured,
@@ -596,10 +839,11 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
     }
 
     /// Stop path: darken and fully deactivate. On a failed write the phase
-    /// stays `On` — the stream is stopped, so no per-frame tick will run, but
-    /// the watchdog keeps retrying the force-off and a later `start` finds
-    /// the phase `On`, does not double-arm, and the first tick after start
-    /// expires the stale budget. `Drop` is the final backstop.
+    /// stays `On` — the stream is stopped, so no frame is requested any
+    /// more, and the watchdog forces off once the idle limit has passed and
+    /// keeps retrying until the write succeeds. A `start` that comes first
+    /// finds the phase `On`, does not double-arm, and carries on with the
+    /// emitter lit. `Drop` is the final backstop.
     fn disarm(&self) {
         let cvar = &self.shared.1;
         let mut s = lock_shared(&self.shared);
@@ -614,6 +858,20 @@ impl<T: XuTransport + Send + 'static> EmitterGuard<T> {
     }
 }
 
+/// A frame pull that has begun and not yet returned. Dropping it is the
+/// pull returning, whichever way it ended.
+struct PullInFlight<'a, T: XuTransport + Send + 'static> {
+    guard: &'a EmitterGuard<T>,
+    /// [`Shared::transitions`] as the pull began.
+    transitions: u64,
+}
+
+impl<T: XuTransport + Send + 'static> Drop for PullInFlight<'_, T> {
+    fn drop(&mut self) {
+        self.guard.lock().pull_in_flight = false;
+    }
+}
+
 /// Spawns the off-only watchdog thread for `shared`. The indirection is the
 /// injection seam for the spawn-failure regression (`new_with_spawner`).
 fn spawn_watchdog_thread<T: XuTransport + Send + 'static>(
@@ -624,61 +882,26 @@ fn spawn_watchdog_thread<T: XuTransport + Send + 'static>(
         .spawn(move || watchdog_loop(shared))
 }
 
-/// The off-only watchdog: enforce the continuous-on cap with no frame demand
-/// whatsoever. It can only darken; re-arm belongs exclusively to the
-/// frame-demand path. Exits when `shutdown` is set (drop joins it).
+/// The off-only watchdog: ends an on-window that nothing has read from for
+/// longer than the idle limit, without any frame being asked for. It can
+/// only darken; re-arm belongs exclusively to the frame-demand path. Exits
+/// when `shutdown` is set (drop joins it).
 fn watchdog_loop<T: XuTransport + Send + 'static>(shared: SharedLock<T>) {
-    enum Step {
-        Continue,
-        Wait(Duration),
-    }
+    let cvar = &shared.1;
+    // One guard for the whole loop, given up only inside the wait: a wake-up
+    // sent between a decision and the wait that follows it cannot be missed.
+    let mut s = lock_shared(&shared);
     loop {
-        let step = {
-            let cvar = &shared.1;
-            let mut s = lock_shared(&shared);
-            if s.shutdown {
-                return;
-            }
-            match s.cycle.phase() {
-                CyclePhase::On => {
-                    let max_on = Duration::from_millis(u64::from(s.cycle.max_on_ms()));
-                    match s.cycle.on_elapsed(s.now()) {
-                        Some(elapsed) if elapsed > max_on => {
-                            s.expire_and_log();
-                            if s.cycle.phase() == CyclePhase::On {
-                                // The force-off write failed: pace the retry
-                                // instead of hammering the device.
-                                Step::Wait(s.poll)
-                            } else {
-                                cvar.notify_all();
-                                Step::Continue
-                            }
-                        }
-                        Some(elapsed) => Step::Wait((max_on - elapsed).min(s.poll)),
-                        None => Step::Wait(s.poll),
-                    }
-                }
-                // Cooldown/Off: nothing to enforce — re-arm is never ours.
-                // Exception: an unknown-but-possibly-lit state left by a
-                // partially-applied failed turn-on whose follow-up force-off
-                // also failed. Enforce it like an on-window until a force-off
-                // succeeds.
-                _ if s.unknown_lit => {
-                    if s.darken() {
-                        cvar.notify_all();
-                        Step::Continue
-                    } else {
-                        Step::Wait(s.poll)
-                    }
-                }
-                _ => Step::Wait(s.poll),
-            }
-        };
-        match step {
-            Step::Continue => {}
-            Step::Wait(d) => {
-                let guard = lock_shared(&shared);
-                let _ = shared.1.wait_timeout(guard, d);
+        if s.shutdown {
+            return;
+        }
+        match s.watchdog_step() {
+            WatchdogStep::Darkened => cvar.notify_all(),
+            WatchdogStep::Sleep(d) => {
+                s = cvar
+                    .wait_timeout(s, d)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .0;
             }
         }
     }
@@ -696,15 +919,26 @@ impl<T: XuTransport + Send + 'static> Drop for EmitterGuard<T> {
                 if e.downcast_ref::<&'static str>().is_some()
                     || e.downcast_ref::<String>().is_some()
                 {
+                    // The frame path fails the capture once it sees the
+                    // thread gone; what is left to do here is the force-off
+                    // below, if the emitter may still be lit.
                     tracing::warn!(
-                        "emitter watchdog thread panicked; per-frame enforcement and Drop remain"
+                        "emitter watchdog thread had panicked; darkening whatever this \
+                         capture may have left lit"
                     );
                 }
             }
         }
         let mut s = self.lock();
+        // Darken what this guard may have left lit, and nothing else: the
+        // control is the device's, and a guard that is dark by its own last
+        // write may be ending next to another capture that is measuring
+        // (see "One writer" on [`EmitterGuard`]).
+        let may_be_lit = s.cycle.phase() == CyclePhase::On || s.unknown_lit;
         if let (Some(mut xu), Some(cfg)) = (s.xu.take(), s.cfg.as_ref()) {
-            let _ = force_off_lib(xu.as_mut(), cfg);
+            if may_be_lit {
+                let _ = force_off_lib(xu.as_mut(), cfg);
+            }
         }
     }
 }
@@ -754,9 +988,9 @@ fn usb_identity_of(sysfs_root: &Path, node: &Path) -> Option<(u16, u16, u8)> {
 
 /// Why opening a camera's emitter failed. The two classes must not be
 /// conflated: an activation failure degrades to a non-activatable guard
-/// (existing skipped semantics), while a watchdog spawn failure means the
-/// on-cap cannot be enforced without frame demand — the capture open must
-/// fail.
+/// (existing skipped semantics), while a watchdog spawn failure means
+/// nothing would darken the emitter once frame demand stops — the capture
+/// open must fail.
 enum EmitterOpenError {
     /// Activation itself failed (no emitter config, device open error, gated
     /// apply error). The emitter was never lit by us; the caller degrades to
@@ -764,7 +998,7 @@ enum EmitterOpenError {
     Activation(String),
     /// The mandatory off-only watchdog could not be spawned. Fail the
     /// capture open (N2): falling back would silently drop the autonomous
-    /// on-cap.
+    /// idle-off.
     Watchdog(String),
 }
 
@@ -793,12 +1027,48 @@ fn activate_emitter(
 
     let v4l2_dev = V4l2Device::open(dev)
         .map_err(|e| EmitterOpenError::Activation(format!("open {}: {e}", dev.display())))?;
-    let mut xu = Box::new(SafeXu::new(v4l2_dev));
-    let max_on_ms = cfg
-        .lifecycle
-        .as_ref()
-        .map(|l| l.max_on_ms)
-        .unwrap_or(DEFAULT_MAX_ON_MS);
+    arm_emitter(
+        Box::new(SafeXu::new(v4l2_dev)),
+        cfg,
+        Box::new(SystemClock),
+        WATCHDOG_POLL,
+    )
+}
+
+/// The idle limit the watchdog runs with for this device: the quirk's
+/// `[emitter.lifecycle] idle_off_ms`, kept within the range a watchdog can
+/// do its work in (see [`LifecycleCfg::IDLE_OFF_MS_MIN`] and
+/// [`LifecycleCfg::IDLE_OFF_MS_MAX`]), or the default without one. A quirk
+/// that asked for something else is told, once per open: taken as written, 0
+/// made the emitter go off and on and a huge value switched the watchdog off
+/// (issue #58).
+fn idle_off_ms_of(cfg: &EmitterCfg) -> u32 {
+    let Some(lifecycle) = cfg.lifecycle.as_ref() else {
+        return DEFAULT_IDLE_OFF_MS;
+    };
+    let used = lifecycle.idle_off_ms_in_range();
+    if used != lifecycle.idle_off_ms {
+        tracing::warn!(
+            written = lifecycle.idle_off_ms,
+            used = used,
+            min = LifecycleCfg::IDLE_OFF_MS_MIN,
+            max = LifecycleCfg::IDLE_OFF_MS_MAX,
+            "quirk [emitter.lifecycle] idle_off_ms is outside the supported range; \
+             using the nearest limit"
+        );
+    }
+    used
+}
+
+/// Lights the emitter through `xu` and hands it to a guard: the part of
+/// [`activate_emitter`] that does not need the device to be a real one.
+fn arm_emitter<T: XuTransport + Send + 'static>(
+    mut xu: Box<SafeXu<T>>,
+    cfg: &EmitterCfg,
+    clock: Box<dyn Clock + Send + Sync>,
+    poll: Duration,
+) -> Result<EmitterGuard<T>, EmitterOpenError> {
+    let idle_off_ms = idle_off_ms_of(cfg);
 
     let outcome = {
         let mut ctrl = EmitterController::new(&mut xu, cfg);
@@ -820,12 +1090,12 @@ fn activate_emitter(
 
     EmitterGuard::new(
         xu,
-        emitter_cfg.cloned(),
+        Some(cfg.clone()),
         outcome,
-        max_on_ms,
+        idle_off_ms,
         DEFAULT_COOLDOWN_MS,
-        Box::new(SystemClock),
-        WATCHDOG_POLL,
+        clock,
+        poll,
     )
     .map_err(EmitterOpenError::Watchdog)
 }
@@ -835,13 +1105,42 @@ struct EmitterSource<
     P: namtor_capture::ir_uvc::EmitterPolicy,
     T: XuTransport + Send + 'static,
 > {
-    source: namtor_capture::ir_uvc::IrUvc<S, P>,
+    // Declared, and so dropped, before the stream: the emitter is darkened
+    // while the camera is still this capture's.
     emitter: EmitterGuard<T>,
+    source: namtor_capture::ir_uvc::IrUvc<S, P>,
+    flush: RingFlush,
+}
+
+/// Which buffered frames a source still has to discard.
+#[derive(Debug, Default)]
+struct RingFlush {
     /// Last seen [`Shared::transitions`] value; each new transition (from any
     /// path, including the watchdog) schedules a ring flush.
     seen_transitions: u64,
     /// Buffered frames to discard before handing out the next real frame.
-    pending_discards: usize,
+    pending: usize,
+}
+
+impl RingFlush {
+    /// A stream has just been started, after the control was last written
+    /// (`transitions` as of that write): its ring holds no frame from before
+    /// any transition up to then, and whatever was still to be discarded
+    /// went with the old stream's buffers.
+    fn stream_started(&mut self, transitions: u64) {
+        self.seen_transitions = transitions;
+        self.pending = 0;
+    }
+
+    /// Schedule a full ring drain for every transition that happened since
+    /// the last pull, whichever path made it.
+    fn absorb(&mut self, transitions: u64) {
+        let delta = transitions.saturating_sub(self.seen_transitions);
+        self.seen_transitions = transitions;
+        self.pending = self
+            .pending
+            .saturating_add(delta as usize * TRANSITION_DISCARD_FRAMES);
+    }
 }
 
 impl<
@@ -854,19 +1153,8 @@ impl<
         Self {
             source,
             emitter,
-            seen_transitions: 0,
-            pending_discards: 0,
+            flush: RingFlush::default(),
         }
-    }
-
-    /// Schedule a full ring drain for every transition that happened since
-    /// the last pull, whichever path made it.
-    fn absorb_transitions(&mut self, transitions: u64) {
-        let delta = transitions.saturating_sub(self.seen_transitions);
-        self.seen_transitions = transitions;
-        self.pending_discards = self
-            .pending_discards
-            .saturating_add(delta as usize * TRANSITION_DISCARD_FRAMES);
     }
 }
 
@@ -881,45 +1169,70 @@ impl<
     }
 
     fn start(&mut self) -> Result<(), namtor_capture::source::CaptureError> {
-        // Stream first, emitter second. `source.start()` can fail (REQBUFS,
-        // mmap, STREAMON); arming before it meant a failed start returned Err
-        // with the emitter lit and no stream, so `next_frame` — the only thing
-        // that runs the duty cycle — would never be called.
-        self.source.start()?;
+        // The three steps of [`open_capture`], for the same reasons: take
+        // the camera, light the emitter, start the stream. A resume that
+        // finds the camera with somebody else fails at the take, and has
+        // written nothing.
+        //
+        // And before any of it: a capture whose watchdog is gone is not
+        // started.
+        self.emitter.fail_closed_if_unguarded()?;
+        self.source.take()?;
         // Resume after a Stop: `stop` darkened the emitter, so light it again
-        // now that frames are actually coming. A no-op on first start; waits
-        // out any remaining cooldown, bounded.
-        let transitions = self.emitter.rearm();
-        self.absorb_transitions(transitions);
+        // now that frames are about to come. Nothing is written when it is
+        // on already (a stop whose force-off failed); waits out any
+        // remaining cooldown, bounded.
+        let transitions = match self.emitter.rearm() {
+            Ok(transitions) => transitions,
+            Err(e) => {
+                self.source.stop();
+                return Err(e);
+            }
+        };
+        if let Err(e) = self.source.stream_on() {
+            // Lit, and no stream to read under it: dark again before the
+            // failure is reported, then the camera is given back.
+            self.emitter.disarm();
+            self.source.stop();
+            return Err(e);
+        }
+        // Counted from the re-arm, not from now: a transition since (the
+        // watchdog, had the stream been that slow to start) is drained for
+        // at the next pull like any other.
+        self.flush.stream_started(transitions);
         Ok(())
     }
 
     fn next_frame(
         &mut self,
     ) -> Result<Option<namtor_capture::frame::Frame>, namtor_capture::source::CaptureError> {
-        let transitions = self.emitter.duty_tick();
-        self.absorb_transitions(transitions);
-        // A control write (duty-cycle expiry, cooldown re-arm, verify entry)
+        let pull = self.emitter.frame_requested()?;
+        self.flush.absorb(pull.transitions);
+        // A control write (idle force-off, cooldown re-arm, verify entry)
         // invalidates the frames queued in the V4L2 ring before it landed:
         // drain the ring before handing out a real frame. The transition may
         // have been made by the watchdog while no pull was running.
-        while self.pending_discards > 0 {
-            self.pending_discards -= 1;
+        while self.flush.pending > 0 {
+            self.flush.pending -= 1;
             self.source.next_frame()?;
         }
         self.source.next_frame()
     }
 
     fn stop(&mut self) {
-        self.source.stop();
         // A stop must darken the emitter, not only halt the stream: the source
-        // may be kept for a later Resume. See `EmitterGuard::disarm`.
+        // may be kept for a later Resume. See `EmitterGuard::disarm`. The
+        // emitter first: stopping gives the camera up, and from then on the
+        // control may be another capture's to write.
         self.emitter.disarm();
+        self.source.stop();
     }
 
     fn ensure_illuminated(&mut self) {
-        let transitions = self.emitter.ensure_on();
-        self.absorb_transitions(transitions);
+        // An unguarded capture stays dark, and says why at the next pull.
+        if let Ok(transitions) = self.emitter.ensure_on() {
+            self.flush.absorb(transitions);
+        }
     }
 }
 
@@ -1344,8 +1657,8 @@ mod tests {
     }
 }
 
-/// Test-only fakes shared by the emitter tests in this crate (duty-cycle,
-/// watchdog, and the daemon-level warm-window cap test).
+/// Test-only fakes shared by the emitter tests in this crate (on/off cycle,
+/// watchdog, and the daemon-level warm-window test).
 #[cfg(test)]
 pub(crate) mod emitter_test_support {
     use super::*;
@@ -1480,7 +1793,7 @@ pub(crate) mod emitter_test_support {
         }
     }
 
-    pub fn msxu_cfg(max_on_ms: u32) -> EmitterCfg {
+    pub fn msxu_cfg(idle_off_ms: u32) -> EmitterCfg {
         EmitterCfg {
             method: namtor_hwdb::quirks::EmitterMethod::MsxuMode,
             guid: Some("0f3f95dc-2632-4c4e-92c9-a04782f43bc8".into()),
@@ -1493,7 +1806,7 @@ pub(crate) mod emitter_test_support {
             mode: Some(2),
             strobe: None,
             idle: None,
-            lifecycle: Some(namtor_hwdb::quirks::LifecycleCfg { max_on_ms }),
+            lifecycle: Some(namtor_hwdb::quirks::LifecycleCfg { idle_off_ms }),
         }
     }
 
@@ -1501,13 +1814,13 @@ pub(crate) mod emitter_test_support {
     /// `activate_emitter` does it. For emitter tests across this crate.
     pub(crate) fn armed_test_source(
         dev: &FakeDev,
-        max_on_ms: u32,
+        idle_off_ms: u32,
         cooldown_ms: u32,
         clock: Box<dyn Clock + Send + Sync>,
         poll: Duration,
     ) -> Box<dyn CaptureSource> {
         let mut xu = Box::new(SafeXu::new(dev.clone()));
-        let cfg = msxu_cfg(max_on_ms);
+        let cfg = msxu_cfg(idle_off_ms);
         let outcome = {
             let mut ctrl = EmitterController::new(xu.as_mut(), &cfg);
             match ctrl.apply_on_gated(&EnvConsent) {
@@ -1519,8 +1832,16 @@ pub(crate) mod emitter_test_support {
                 Err(e) => panic!("test arming failed: {e}"),
             }
         };
-        let guard = EmitterGuard::new(xu, Some(cfg), outcome, max_on_ms, cooldown_ms, clock, poll)
-            .expect("armed guard with live watchdog");
+        let guard = EmitterGuard::new(
+            xu,
+            Some(cfg),
+            outcome,
+            idle_off_ms,
+            cooldown_ms,
+            clock,
+            poll,
+        )
+        .expect("armed guard with live watchdog");
         let caps = namtor_capture::source::SourceCaps {
             spectrum: namtor_capture::source::Spectrum::Ir,
             format: namtor_capture::frame::PixFmt::Grey8,
@@ -1552,13 +1873,13 @@ pub(crate) mod emitter_test_support {
     }
 }
 
-/// Deterministic regressions for the emitter duty cycle (issue #30).
+/// Deterministic regressions for when the emitter is on (issues #30, #46).
 ///
 /// Everything runs on [`MockClock`] and a fake XU transport: no sleeping, no
 /// device. The device state (`FakeDev::current`) is the source of truth —
 /// every "emitter is on/off" assertion reads the control back.
 #[cfg(test)]
-mod emitter_duty_cycle_tests {
+mod emitter_cycle_tests {
     use super::emitter_test_support::{FakeDev, PAYLOAD_OFF, PAYLOAD_ON};
     use super::*;
     use crate::lifecycle::MockClock;
@@ -1570,10 +1891,27 @@ mod emitter_duty_cycle_tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    /// Watchdog poll so large that the background thread stays dormant for
-    /// the whole mock test (its waits are mock-clock-based); drop notifies it
-    /// to exit. All enforcement in this module is exercised on the frame path.
+    /// Watchdog poll so large that a real watchdog thread sleeps through a
+    /// mock test once it has looked for the first time; drop notifies it to
+    /// exit.
     const DORMANT_POLL: Duration = Duration::from_secs(60);
+
+    /// A watchdog thread that never looks: it waits to be shut down. With it
+    /// a test alone says when the watchdog wakes ([`watchdog_wakes`]). The
+    /// real thread looks once as soon as it runs, which is whenever the
+    /// scheduler gets round to it — after the test has moved the clock, on a
+    /// bad day, and then it acts on a time the test meant for something
+    /// else.
+    fn dormant_watchdog(
+        shared: SharedLock<FakeDev>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        std::thread::Builder::new().spawn(move || {
+            let mut s = lock_shared(&shared);
+            while !s.shutdown {
+                s = shared.1.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        })
+    }
 
     /// Sensor ring model: the sensor captures continuously (one frame per
     /// [`Self::tick_sensor`]), the driver queues captures FIFO in the
@@ -1689,9 +2027,10 @@ mod emitter_duty_cycle_tests {
         }
     }
 
-    /// Mirrors production `activate_emitter`: apply the on payload first, then
-    /// hand the transport to a guard whose cycle is anchored at `now`.
-    /// Returns the source and the streamer's raw-pull counter.
+    /// Mirrors production `arm_emitter`: apply the on payload first, then
+    /// hand the transport to a guard whose cycle is anchored at `now`. Its
+    /// watchdog is a [`dormant_watchdog`]. Returns the source and the
+    /// streamer's raw-pull counter.
     fn armed_source(
         dev: &FakeDev,
         clock: MockClock,
@@ -1712,7 +2051,7 @@ mod emitter_duty_cycle_tests {
                 Err(e) => panic!("test arming failed: {e}"),
             }
         };
-        let guard = EmitterGuard::new(
+        let guard = EmitterGuard::new_with_spawner(
             xu,
             Some(cfg),
             outcome,
@@ -1720,8 +2059,9 @@ mod emitter_duty_cycle_tests {
             DEFAULT_COOLDOWN_MS,
             Box::new(clock.clone()),
             DORMANT_POLL,
+            dormant_watchdog,
         )
-        .expect("armed guard with live watchdog");
+        .expect("armed guard");
         let caps = SourceCaps {
             spectrum: Spectrum::Ir,
             format: PixFmt::Grey8,
@@ -1739,53 +2079,109 @@ mod emitter_duty_cycle_tests {
         Duration::from_millis(m)
     }
 
-    /// The issue #30 regression: a 10-second stream must duty-cycle. Before
-    /// the fix the watchdog forced the emitter off after 2 s and nothing ever
-    /// turned it back on — the last 8 s of every capture were dark.
+    /// What the watchdog thread does when it wakes at the current mock time.
+    /// The thread itself does not look in these tests (see
+    /// [`dormant_watchdog`]).
+    fn watchdog_wakes<S: Streamer, P: namtor_capture::ir_uvc::EmitterPolicy>(
+        src: &EmitterSource<S, P, FakeDev>,
+    ) {
+        let _ = lock_shared(&src.emitter.shared).watchdog_step();
+    }
+
+    /// Issue #46: the emitter stays on for the whole measurement. A minute of
+    /// frames at 30 fps sees no control write at all after the turn-on — the
+    /// only flicker left is the firmware's own per-frame strobe. (Issue #30
+    /// was the opposite failure: dark for good after 2 s. Its fix cycled the
+    /// emitter off every 2 s, and each cycle cost the camera a stream
+    /// blackout and an auto-exposure restart.)
     #[test]
-    fn ten_second_stream_stays_illuminated_by_duty_cycling() {
+    fn a_stream_never_darkens_while_frames_are_pulled() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, _raws) = armed_source(&dev, clock.clone());
+        src.start().unwrap();
+        let writes_to_arm = dev.attempts_total();
+
+        for _ in 0..1818 {
+            clock.advance(ms(33));
+            src.next_frame().unwrap();
+            watchdog_wakes(&src);
+        }
+
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        assert_eq!(
+            dev.attempts_total(),
+            writes_to_arm,
+            "the emitter control must not be written while frames are being pulled"
+        );
+    }
+
+    /// The watchdog bounds how long the emitter stays on with nobody reading
+    /// frames, so it counts from the last frame request, not from turn-on.
+    #[test]
+    fn the_watchdog_counts_from_the_last_frame_request_not_from_turn_on() {
         let dev = FakeDev::new();
         let clock = MockClock::new(Instant::now());
         let (mut src, _raws) = armed_source(&dev, clock.clone());
         src.start().unwrap();
 
-        for _ in 0..303 {
-            clock.advance(ms(33));
-            src.next_frame().unwrap();
-        }
+        clock.advance(ms(1500));
+        src.next_frame().unwrap();
 
-        assert!(
-            dev.on_writes() >= 4,
-            "the emitter must be re-armed after each expiry; got {} on-writes",
-            dev.on_writes()
-        );
+        // 2001 ms after the turn-on, 501 ms after the last request.
+        clock.advance(ms(501));
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_ON,
-            "the stream must end inside an illuminated window, not permanently dark"
+            "a frame was asked for 501 ms ago"
+        );
+
+        clock.advance(ms(1499));
+        watchdog_wakes(&src);
+        assert_eq!(
+            dev.current(),
+            PAYLOAD_ON,
+            "2000 ms without a request is still within the limit"
+        );
+
+        clock.advance(ms(1));
+        watchdog_wakes(&src);
+        assert_eq!(
+            dev.current(),
+            PAYLOAD_OFF,
+            "nothing has asked for a frame for 2001 ms"
         );
     }
 
-    /// The watchdog expiry is exact: a window of exactly max_on_ms is legal,
-    /// one millisecond more is not.
+    /// Ending an idle window is the watchdog's alone. A pull that comes late
+    /// and finds the emitter still lit keeps it: switching it off only to
+    /// switch it on again 300 ms later would be the blink #46 removes.
+    ///
+    /// Only this test's thread looks at the clock ([`dormant_watchdog`]):
+    /// with a real watchdog thread, one that first ran between the two lines
+    /// below darkened the emitter and failed a test of the frame path.
     #[test]
-    fn expiry_forces_off_strictly_after_max_on() {
+    fn a_late_pull_does_not_blink_an_emitter_that_is_still_lit() {
         let dev = FakeDev::new();
         let clock = MockClock::new(Instant::now());
         let (mut src, _raws) = armed_source(&dev, clock.clone());
         src.start().unwrap();
+        let writes_to_arm = dev.attempts_total();
 
-        clock.advance(ms(1999));
+        // Past the idle limit, and the watchdog has not woken yet.
+        clock.advance(ms(2001));
         src.next_frame().unwrap();
-        assert_eq!(dev.current(), PAYLOAD_ON, "1999 ms is within the budget");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        assert_eq!(dev.attempts_total(), writes_to_arm, "no control write");
 
-        clock.advance(ms(2));
-        src.next_frame().unwrap();
-        assert_eq!(dev.current(), PAYLOAD_OFF, "2001 ms must expire");
+        // The pull was a request: waking now, the watchdog leaves it on.
+        watchdog_wakes(&src);
+        assert_eq!(dev.current(), PAYLOAD_ON);
     }
 
     /// A force-off write that fails must not disarm the watchdog: it retries
-    /// on the next frame and darkens as soon as the device accepts a write.
+    /// on its next wake and darkens as soon as the device accepts a write.
     #[test]
     fn force_off_failure_keeps_retrying_until_it_succeeds() {
         let dev = FakeDev::new();
@@ -1795,7 +2191,7 @@ mod emitter_duty_cycle_tests {
 
         dev.set_fail_sets(true);
         clock.advance(ms(2001));
-        src.next_frame().unwrap();
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_ON,
@@ -1803,8 +2199,8 @@ mod emitter_duty_cycle_tests {
         );
 
         dev.set_fail_sets(false);
-        clock.advance(ms(33));
-        src.next_frame().unwrap();
+        clock.advance(ms(50));
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_OFF,
@@ -1822,7 +2218,7 @@ mod emitter_duty_cycle_tests {
         src.start().unwrap();
 
         clock.advance(ms(2001));
-        src.next_frame().unwrap(); // expiry -> off, cooldown starts
+        watchdog_wakes(&src); // idle -> off, cooldown starts
         assert_eq!(dev.current(), PAYLOAD_OFF);
 
         dev.set_fail_sets(true);
@@ -1840,9 +2236,9 @@ mod emitter_duty_cycle_tests {
         );
     }
 
-    /// Stop darkens; resume re-arms with a fresh budget.
+    /// Stop darkens; resume re-arms with a fresh window.
     #[test]
-    fn stop_darkens_and_resume_rearms_with_fresh_budget() {
+    fn stop_darkens_and_resume_rearms_with_a_fresh_window() {
         let dev = FakeDev::new();
         let clock = MockClock::new(Instant::now());
         let (mut src, _raws) = armed_source(&dev, clock.clone());
@@ -1857,16 +2253,20 @@ mod emitter_duty_cycle_tests {
         src.start().unwrap();
         assert_eq!(dev.current(), PAYLOAD_ON, "resume must re-arm");
 
-        // Fresh budget: expiry is anchored at the resume, not the original t0.
-        clock.advance(ms(2001));
-        src.next_frame().unwrap();
+        // Fresh window: the idle limit counts from the resume.
+        clock.advance(ms(2000));
+        watchdog_wakes(&src);
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        clock.advance(ms(1));
+        watchdog_wakes(&src);
         assert_eq!(dev.current(), PAYLOAD_OFF);
     }
 
-    /// A stop whose force-off write fails leaves the emitter lit; resuming
-    /// must recover the duty cycle instead of going permanently dark.
+    /// A stop whose force-off write fails leaves the emitter lit. Nothing
+    /// reads frames any more, so the watchdog finishes the job, and a later
+    /// resume lights the emitter again.
     #[test]
-    fn failed_stop_force_off_recovers_on_resume() {
+    fn a_failed_stop_is_finished_by_the_watchdog_and_resume_recovers() {
         let dev = FakeDev::new();
         let clock = MockClock::new(Instant::now());
         let (mut src, _raws) = armed_source(&dev, clock.clone());
@@ -1882,23 +2282,48 @@ mod emitter_duty_cycle_tests {
         );
 
         dev.set_fail_sets(false);
-        // The user sits on the Review screen; resume happens well past the
-        // (already exceeded) budget.
+        // The user sits on the Review screen.
         clock.advance(ms(3500));
-        src.start().unwrap();
-        clock.advance(ms(33));
-        src.next_frame().unwrap();
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_OFF,
-            "the stale budget expires on the first frame after resume"
+            "with the stream stopped nothing asks for frames: the watchdog darkens"
         );
+
         clock.advance(ms(300));
-        src.next_frame().unwrap();
+        src.start().unwrap();
+        assert_eq!(dev.current(), PAYLOAD_ON, "resume must light it again");
+    }
+
+    /// The same failed stop, resumed before the watchdog has acted: the
+    /// emitter is still lit and frames are about to be read, so the start
+    /// writes nothing and counts as the request that keeps it on.
+    #[test]
+    fn resuming_after_a_failed_stop_carries_on_with_the_emitter_lit() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, _raws) = armed_source(&dev, clock.clone());
+        src.start().unwrap();
+
+        dev.set_fail_sets(true);
+        clock.advance(ms(1500));
+        src.stop();
+        assert_eq!(dev.current(), PAYLOAD_ON, "the stop force-off failed");
+        dev.set_fail_sets(false);
+
+        clock.advance(ms(400));
+        let writes_before = dev.attempts_total();
+        src.start().unwrap();
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        assert_eq!(dev.attempts_total(), writes_before, "no double-arm");
+
+        clock.advance(ms(2000));
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_ON,
-            "the duty cycle must resume after the cooldown"
+            "the idle limit counts from the start, not from before the stop"
         );
     }
 
@@ -1916,10 +2341,11 @@ mod emitter_duty_cycle_tests {
     }
 
     /// The verify-readiness hook must not rewrite the control while the
-    /// emitter is already on: the live budget is retained and still expires
-    /// at its original deadline.
+    /// emitter is already on. The verification it announces is about to read
+    /// frames, so it counts as a request: a verify that begins late in an
+    /// unread window does not have the watchdog cut the light under it.
     #[test]
-    fn ensure_on_while_on_retains_the_live_budget() {
+    fn ensure_illuminated_while_on_writes_nothing_and_counts_as_a_request() {
         let dev = FakeDev::new();
         let clock = MockClock::new(Instant::now());
         let (mut src, _raws) = armed_source(&dev, clock.clone());
@@ -1928,12 +2354,18 @@ mod emitter_duty_cycle_tests {
         clock.advance(ms(1500));
         src.ensure_illuminated();
         assert_eq!(dev.on_writes(), 1, "no re-write while already on");
+
+        // 2001 ms after the turn-on, 501 ms after the verify entry.
         clock.advance(ms(501));
-        src.next_frame().unwrap();
+        watchdog_wakes(&src);
+        assert_eq!(dev.current(), PAYLOAD_ON);
+
+        clock.advance(ms(1500));
+        watchdog_wakes(&src);
         assert_eq!(
             dev.current(),
             PAYLOAD_OFF,
-            "the budget is still anchored at the original activation"
+            "a verify entry that is never followed by a pull does not hold the light"
         );
     }
 
@@ -1943,9 +2375,9 @@ mod emitter_duty_cycle_tests {
     /// pairing path — asserted here on distinguishable frame content, not on
     /// the implementation's own discard count. The ring model
     /// ([`RingStreamer`]) reproduces the worst case: the consumer stalls and
-    /// all `RING_DEPTH` buffers hold pre-write frames when the write lands.
-    /// (A transition made by the watchdog thread while no pull is running is
-    /// caught by the same counter diffing; see the watchdog tests.)
+    /// all `RING_DEPTH` buffers hold pre-write frames when the watchdog's
+    /// force-off lands. (A transition made on the frame path — a re-arm — is
+    /// caught by the same counter diffing.)
     #[test]
     fn no_pre_write_frame_reaches_the_consumer_after_a_transition() {
         let dev = FakeDev::new();
@@ -1988,8 +2420,8 @@ mod emitter_duty_cycle_tests {
         );
         src.start().unwrap();
 
-        // Stream 60 frames at 30 fps = 1980 ms, still inside the first
-        // 2000 ms on-window: no transition yet.
+        // Stream 60 frames at 30 fps. They are being read, so there is no
+        // transition.
         for _ in 0..60 {
             clock.advance(ms(33));
             streamer.tick_sensor();
@@ -2007,15 +2439,16 @@ mod emitter_duty_cycle_tests {
             streamer.tick_sensor();
         }
 
-        // The next pull is at 2013 ms > 2000 ms: the force-off write lands
+        // The stall outlasts the idle limit: the watchdog's force-off lands
         // while every ring buffer holds a pre-write frame.
-        clock.advance(ms(33));
-        let frame = src.next_frame().unwrap().unwrap();
+        clock.advance(ms(2001));
+        watchdog_wakes(&src);
         assert_eq!(
             dev.attempts_total(),
             attempts_before + 1,
-            "precondition: the expiry force-off write landed"
+            "precondition: the idle force-off write landed"
         );
+        let frame = src.next_frame().unwrap().unwrap();
         assert!(
             streamer.is_fresh(&frame.data),
             "the first frame returned after a transition must have been captured \
@@ -2030,13 +2463,330 @@ mod emitter_duty_cycle_tests {
             assert!(streamer.is_fresh(&frame.data));
         }
     }
+
+    /// Where the drain is still needed: a control write that lands on a
+    /// stream that is running. An open and a resume write the control before
+    /// the stream starts and have nothing to drain; a re-arm on frame demand,
+    /// after the watchdog darkened an emitter nobody read from, finds the
+    /// ring full of frames from the dark.
+    #[test]
+    fn frames_from_before_a_re_arm_on_a_running_stream_are_not_handed_out() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let streamer = RingStreamer::new(dev.clone());
+        let mut xu = Box::new(SafeXu::new(dev.clone()));
+        let cfg = emitter_test_support::msxu_cfg(2000);
+        let outcome = {
+            let mut ctrl = EmitterController::new(xu.as_mut(), &cfg);
+            match ctrl.apply_on_gated(&EnvConsent) {
+                Ok(ApplyOutcome::Activated) => {
+                    ctrl.release_to_guard();
+                    ApplyOutcome::Activated
+                }
+                Ok(other) => other,
+                Err(e) => panic!("test arming failed: {e}"),
+            }
+        };
+        let guard = EmitterGuard::new_with_spawner(
+            xu,
+            Some(cfg),
+            outcome,
+            2000,
+            DEFAULT_COOLDOWN_MS,
+            Box::new(clock.clone()),
+            DORMANT_POLL,
+            dormant_watchdog,
+        )
+        .expect("armed guard");
+        let caps = SourceCaps {
+            spectrum: Spectrum::Ir,
+            format: PixFmt::Grey8,
+            width: 64,
+            height: 64,
+            fps: 30,
+            has_metadata: false,
+        };
+        let mut src = EmitterSource::new(
+            IrUvc::new(streamer.clone(), namtor_capture::ir_uvc::ParityPolicy, caps),
+            guard,
+        );
+        src.start().unwrap();
+        for _ in 0..10 {
+            clock.advance(ms(33));
+            streamer.tick_sensor();
+            src.next_frame().unwrap().unwrap();
+        }
+
+        // Nobody reads: the watchdog darkens, and the cooldown passes.
+        clock.advance(ms(2001));
+        watchdog_wakes(&src);
+        assert_eq!(dev.current(), PAYLOAD_OFF);
+        clock.advance(ms(300));
+
+        // The stream went on running in the dark and the ring is full.
+        streamer.rebaseline();
+        for _ in 0..RING_DEPTH {
+            streamer.tick_sensor();
+        }
+
+        let frame = src.next_frame().unwrap().unwrap();
+        assert_eq!(dev.current(), PAYLOAD_ON, "the pull lit the emitter again");
+        assert!(
+            streamer.is_fresh(&frame.data),
+            "the frame handed out must have been captured after the re-arm"
+        );
+    }
+
+    /// Issue #58: a quirk's idle limit was taken as written. 0 ended every
+    /// window before its first frame could arrive, so the emitter flapped;
+    /// a huge value left the watchdog with nothing to do.
+    #[test]
+    fn a_quirk_idle_limit_outside_the_range_is_corrected_and_said_so() {
+        use namtor_hwdb::quirks::LifecycleCfg;
+
+        let arm = |written: u32| {
+            let dev = FakeDev::new();
+            let clock = MockClock::new(Instant::now());
+            let cfg = emitter_test_support::msxu_cfg(written);
+            let mut used = None;
+            let events = crate::log_capture::logged(|| {
+                let guard = arm_emitter(
+                    Box::new(SafeXu::new(dev.clone())),
+                    &cfg,
+                    Box::new(clock.clone()),
+                    DORMANT_POLL,
+                )
+                .unwrap_or_else(|_| panic!("the fake emitter arms"));
+                used = Some(guard.lock().cycle.idle_off_ms());
+            });
+            let warned = events
+                .iter()
+                .filter(|e| e.level == tracing::Level::WARN)
+                .map(|e| format!("{} {}", e.message, e.fields))
+                .collect::<Vec<_>>();
+            (used.expect("armed"), warned)
+        };
+
+        for (written, expected) in [
+            (0, LifecycleCfg::IDLE_OFF_MS_MIN),
+            (u32::MAX, LifecycleCfg::IDLE_OFF_MS_MAX),
+        ] {
+            let (used, warned) = arm(written);
+            assert_eq!(used, expected, "idle_off_ms = {written}");
+            assert_eq!(warned.len(), 1, "one warning for {written}: {warned:?}");
+            assert!(
+                warned[0].contains("idle_off_ms")
+                    && warned[0].contains(&format!("written={written}"))
+                    && warned[0].contains(&format!("used={expected}")),
+                "the warning says what was written and what is used: {warned:?}"
+            );
+        }
+
+        let (used, warned) = arm(2000);
+        assert_eq!(used, 2000);
+        assert!(
+            warned.is_empty(),
+            "a value in range is not news: {warned:?}"
+        );
+    }
+
+    /// An armed source whose watchdog thread lives until `end` is dropped,
+    /// and then ends without having been told to.
+    fn source_with_a_mortal_watchdog(
+        dev: &FakeDev,
+        clock: &MockClock,
+    ) -> (
+        EmitterSource<EndlessStreamer, namtor_capture::ir_uvc::ParityPolicy, FakeDev>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let mut xu = Box::new(SafeXu::new(dev.clone()));
+        let cfg = emitter_test_support::msxu_cfg(2000);
+        let outcome = {
+            let mut ctrl = EmitterController::new(xu.as_mut(), &cfg);
+            match ctrl.apply_on_gated(&EnvConsent) {
+                Ok(ApplyOutcome::Activated) => {
+                    ctrl.release_to_guard();
+                    ApplyOutcome::Activated
+                }
+                Ok(other) => other,
+                Err(e) => panic!("test arming failed: {e}"),
+            }
+        };
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let guard = EmitterGuard::new_with_spawner(
+            xu,
+            Some(cfg),
+            outcome,
+            2000,
+            DEFAULT_COOLDOWN_MS,
+            Box::new(clock.clone()),
+            DORMANT_POLL,
+            move |_shared| {
+                std::thread::Builder::new().spawn(move || {
+                    let _ = ended.recv();
+                })
+            },
+        )
+        .expect("armed guard");
+        let caps = SourceCaps {
+            spectrum: Spectrum::Ir,
+            format: PixFmt::Grey8,
+            width: 64,
+            height: 64,
+            fps: 30,
+            has_metadata: false,
+        };
+        let (streamer, _raws) = EndlessStreamer::new();
+        let src = IrUvc::new(streamer, namtor_capture::ir_uvc::ParityPolicy, caps);
+        (EmitterSource::new(src, guard), end)
+    }
+
+    fn wait_for_the_watchdog_to_end<S: Streamer, P: namtor_capture::ir_uvc::EmitterPolicy>(
+        src: &EmitterSource<S, P, FakeDev>,
+    ) {
+        let handle = src.emitter.watchdog.as_ref().expect("a watchdog thread");
+        while !handle.is_finished() {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Issue #59: since #46 the frame path only keeps an on-window open;
+    /// ending one is the watchdog's alone. A watchdog thread that is gone
+    /// would leave a capture that lights the emitter with nothing to darken
+    /// it once the reading stops. The frame path notices, darkens, and the
+    /// capture fails instead of running on unguarded.
+    #[test]
+    fn a_capture_whose_watchdog_has_ended_goes_dark_and_fails() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, end) = source_with_a_mortal_watchdog(&dev, &clock);
+        src.start().unwrap();
+        src.next_frame().unwrap().expect("a frame while guarded");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+
+        drop(end);
+        wait_for_the_watchdog_to_end(&src);
+
+        assert!(
+            src.next_frame().is_err(),
+            "a pull without a watchdog must fail"
+        );
+        assert_eq!(dev.current(), PAYLOAD_OFF, "and leave the emitter dark");
+
+        // It stays that way: nothing lights the emitter again.
+        let on_writes = dev.on_attempts();
+        clock.advance(ms(5000));
+        assert!(src.next_frame().is_err());
+        src.ensure_illuminated();
+        assert!(src.next_frame().is_err());
+        src.stop();
+        assert!(src.start().is_err(), "nor may the capture be started again");
+        assert_eq!(dev.on_attempts(), on_writes, "no turn-on was attempted");
+        assert_eq!(dev.current(), PAYLOAD_OFF);
+    }
+
+    /// The force-off of an unguarded capture can fail like any other write.
+    /// There is no watchdog left to retry it, so every later request does.
+    #[test]
+    fn an_unguarded_capture_keeps_trying_to_darken() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, end) = source_with_a_mortal_watchdog(&dev, &clock);
+        src.start().unwrap();
+        drop(end);
+        wait_for_the_watchdog_to_end(&src);
+
+        dev.set_fail_sets(true);
+        assert!(src.next_frame().is_err());
+        assert_eq!(dev.current(), PAYLOAD_ON, "the force-off write failed");
+
+        dev.set_fail_sets(false);
+        assert!(src.next_frame().is_err());
+        assert_eq!(dev.current(), PAYLOAD_OFF, "the next request retried it");
+    }
+
+    fn forced_off_lines(events: &[crate::log_capture::Logged]) -> Vec<(tracing::Level, String)> {
+        events
+            .iter()
+            .filter(|e| e.message.starts_with("emitter forced off"))
+            .map(|e| (e.level, e.message.clone()))
+            .collect()
+    }
+
+    /// How the window of every authentication ends, once nobody reads: not
+    /// worth more than a line at info.
+    #[test]
+    fn an_unread_emitter_going_off_is_logged_at_info() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, _raws) = armed_source(&dev, clock.clone());
+        src.start().unwrap();
+        src.next_frame().unwrap();
+
+        let events = crate::log_capture::logged(|| {
+            clock.advance(ms(2001));
+            watchdog_wakes(&src);
+        });
+
+        assert_eq!(dev.current(), PAYLOAD_OFF);
+        let lines = forced_off_lines(&events);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, tracing::Level::INFO);
+        assert!(lines[0].1.contains("no frame requested"), "{lines:?}");
+    }
+
+    /// Issue #58: a frame that was asked for and never came is a camera
+    /// that stopped delivering in the middle of a measurement. It used to
+    /// read exactly like the line above.
+    #[test]
+    fn a_pull_that_never_returned_is_logged_louder_and_as_what_it_is() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, _raws) = armed_source(&dev, clock.clone());
+        src.start().unwrap();
+        src.next_frame().unwrap();
+
+        // A pull begins, and the camera does not answer.
+        let pull = src.emitter.frame_requested().expect("guarded");
+        let events = crate::log_capture::logged(|| {
+            clock.advance(ms(2001));
+            watchdog_wakes(&src);
+        });
+        drop(pull);
+
+        assert_eq!(dev.current(), PAYLOAD_OFF, "it is darkened all the same");
+        let lines = forced_off_lines(&events);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, tracing::Level::WARN);
+        assert!(lines[0].1.contains("has not returned"), "{lines:?}");
+    }
+
+    /// A pull that did return leaves nothing behind: the next expiry is an
+    /// ordinary one again, also when the pull itself failed.
+    #[test]
+    fn a_pull_that_returned_is_not_held_against_the_next_expiry() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let (mut src, _raws) = armed_source(&dev, clock.clone());
+        // Not started: the pull fails, and has returned for all that.
+        assert!(src.next_frame().is_err());
+
+        let events = crate::log_capture::logged(|| {
+            clock.advance(ms(2001));
+            watchdog_wakes(&src);
+        });
+
+        let lines = forced_off_lines(&events);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, tracing::Level::INFO);
+    }
 }
 
-/// Real-time regressions for the autonomous off-only watchdog (review B1 of
-/// task 2, round 1): the 2 s continuous-on cap must hold with **zero**
-/// `next_frame` calls — during the 30 s warm window and while a frame pull is
-/// blocked — and the background must never re-arm. Short real deadlines
-/// (300 ms) keep these fast; no mock clock here, the clock is real time.
+/// Regressions for the autonomous off-only watchdog thread (review B1 of
+/// task 2, round 1): the idle limit must hold with **zero** `next_frame`
+/// calls — during the 30 s warm window and while a frame pull is blocked —
+/// and the background must never re-arm. The clock is real time unless a
+/// test says otherwise; short real limits (300 ms) keep these fast.
 #[cfg(test)]
 mod emitter_watchdog_tests {
     use super::emitter_test_support::{armed_test_source, FakeDev, PAYLOAD_OFF, PAYLOAD_ON};
@@ -2048,9 +2798,9 @@ mod emitter_watchdog_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// Short real deadline: the cap is enforced with normal scheduler/ioctl
-    /// latency, not hard realtime, so a small budget keeps tests fast.
-    const MAX_ON_MS: u32 = 300;
+    /// Short real idle limit: it is enforced with normal scheduler/ioctl
+    /// latency, not hard realtime, so a small one keeps tests fast.
+    const IDLE_LIMIT_MS: u32 = 300;
     const FAST_POLL: Duration = Duration::from_millis(10);
 
     /// A streamer whose `next_raw` blocks until released — the model for a
@@ -2074,10 +2824,10 @@ mod emitter_watchdog_tests {
     }
 
     /// Real-clock source with the reference 300 ms cooldown and a fast poll.
-    fn armed_source_rt(dev: &FakeDev, max_on_ms: u32) -> Box<dyn CaptureSource> {
+    fn armed_source_rt(dev: &FakeDev, idle_off_ms: u32) -> Box<dyn CaptureSource> {
         armed_test_source(
             dev,
-            max_on_ms,
+            idle_off_ms,
             DEFAULT_COOLDOWN_MS,
             Box::new(SystemClock),
             FAST_POLL,
@@ -2097,16 +2847,66 @@ mod emitter_watchdog_tests {
     }
 
     /// B1: with no frame pull at all — the daemon's Warming phase — the
-    /// emitter must be forced off once the continuous-on budget expires.
+    /// emitter must be forced off once the idle limit has passed.
     #[test]
     fn watchdog_forces_off_during_idle_warming_with_zero_frame_pulls() {
         let dev = FakeDev::new();
-        let src = armed_source_rt(&dev, MAX_ON_MS);
+        let src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
             wait_for(Duration::from_secs(2), || dev.current() == PAYLOAD_OFF),
-            "the on-cap must be enforced with zero next_frame calls (review B1)"
+            "the idle limit must be enforced with zero next_frame calls (review B1)"
+        );
+        drop(src);
+    }
+
+    /// Issue #46, with the watchdog thread running for real: frames being
+    /// pulled keep the emitter on for many times the idle limit, and the
+    /// control is not written once.
+    ///
+    /// The thread is the real one and wakes every millisecond; the time it
+    /// reads is this test's. On the wall clock one stall of this thread
+    /// between two pulls, as long as the limit, ended the window and failed
+    /// the test for something the scheduler did. Here a pull is never more
+    /// than a fifth of the limit behind, however long the test thread is
+    /// kept waiting, and the end of the test shows that the watchdog was
+    /// awake all along: once the pulls stop, it darkens.
+    #[test]
+    fn frame_demand_keeps_the_emitter_on_past_the_idle_limit() {
+        use crate::lifecycle::MockClock;
+        const LIMIT_MS: u32 = 500;
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let mut src = armed_test_source(
+            &dev,
+            LIMIT_MS,
+            DEFAULT_COOLDOWN_MS,
+            Box::new(clock.clone()),
+            Duration::from_millis(1),
+        );
+        src.start().unwrap();
+        let writes_to_arm = dev.attempts_total();
+
+        // Twenty times the limit, a frame every fifth of it.
+        for _ in 0..100 {
+            clock.advance(Duration::from_millis(u64::from(LIMIT_MS) / 5));
+            src.next_frame().unwrap();
+            // Let the watchdog look at this moment too.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        assert_eq!(
+            dev.attempts_total(),
+            writes_to_arm,
+            "the watchdog must leave the emitter alone while frames are being pulled"
+        );
+
+        clock.advance(Duration::from_millis(u64::from(LIMIT_MS) + 1));
+        assert!(
+            wait_for(Duration::from_secs(10), || dev.current() == PAYLOAD_OFF),
+            "the watchdog thread was running all along: with the pulls over it darkens"
         );
         drop(src);
     }
@@ -2116,7 +2916,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn watchdog_never_rearms_in_background() {
         let dev = FakeDev::new();
-        let src = armed_source_rt(&dev, MAX_ON_MS);
+        let src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2140,11 +2940,11 @@ mod emitter_watchdog_tests {
     /// B1: a frame pull blocked indefinitely (stalled capture) must not
     /// extend the on-state: the watchdog darkens while the pull is blocked.
     #[test]
-    fn blocked_next_frame_does_not_delay_the_cap() {
+    fn blocked_next_frame_does_not_delay_the_idle_limit() {
         let dev = FakeDev::new();
         let release = Arc::new(AtomicBool::new(false));
         let mut xu = Box::new(SafeXu::new(dev.clone()));
-        let cfg = emitter_test_support::msxu_cfg(MAX_ON_MS);
+        let cfg = emitter_test_support::msxu_cfg(IDLE_LIMIT_MS);
         let outcome = {
             let mut ctrl = EmitterController::new(xu.as_mut(), &cfg);
             match ctrl.apply_on_gated(&EnvConsent) {
@@ -2160,7 +2960,7 @@ mod emitter_watchdog_tests {
             xu,
             Some(cfg),
             outcome,
-            MAX_ON_MS,
+            IDLE_LIMIT_MS,
             DEFAULT_COOLDOWN_MS,
             Box::new(SystemClock),
             FAST_POLL,
@@ -2192,7 +2992,7 @@ mod emitter_watchdog_tests {
 
         assert!(
             wait_for(Duration::from_secs(2), || dev.current() == PAYLOAD_OFF),
-            "the cap must hold while next_frame is blocked indefinitely (review B1)"
+            "the idle limit must hold while next_frame is blocked indefinitely (review B1)"
         );
         release.store(true, Ordering::SeqCst);
         puller.join().unwrap();
@@ -2204,7 +3004,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn ensure_on_waits_out_the_cooldown() {
         let dev = FakeDev::new();
-        let mut src = armed_source_rt(&dev, MAX_ON_MS);
+        let mut src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2237,7 +3037,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn start_waits_out_the_cooldown_after_stop() {
         let dev = FakeDev::new();
-        let mut src = armed_source_rt(&dev, MAX_ON_MS);
+        let mut src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2268,7 +3068,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn ensure_on_write_failure_retries_with_cooldown_pacing() {
         let dev = FakeDev::new();
-        let mut src = armed_source_rt(&dev, MAX_ON_MS);
+        let mut src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2300,7 +3100,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn watchdog_retries_force_off_when_writes_fail() {
         let dev = FakeDev::new();
-        let src = armed_source_rt(&dev, MAX_ON_MS);
+        let src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         dev.set_fail_sets(true);
 
         std::thread::sleep(Duration::from_millis(600));
@@ -2325,7 +3125,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn failed_turn_on_with_ambiguous_device_state_is_force_off_retried() {
         let dev = FakeDev::new();
-        let mut src = armed_source_rt(&dev, MAX_ON_MS);
+        let mut src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2371,7 +3171,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn unknown_state_after_failed_writes_is_enforced_by_the_watchdog() {
         let dev = FakeDev::new();
-        let mut src = armed_source_rt(&dev, MAX_ON_MS);
+        let mut src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
 
         assert!(
@@ -2412,7 +3212,7 @@ mod emitter_watchdog_tests {
     #[test]
     fn drop_joins_the_watchdog_thread() {
         let dev = FakeDev::new();
-        let src = armed_source_rt(&dev, MAX_ON_MS);
+        let src = armed_source_rt(&dev, IDLE_LIMIT_MS);
         assert_eq!(dev.current(), PAYLOAD_ON);
         assert!(
             wait_for(Duration::from_secs(2), || dev.current() == PAYLOAD_OFF),
@@ -2421,7 +3221,7 @@ mod emitter_watchdog_tests {
         drop(src);
 
         // A fresh guard turns the emitter on; the dropped guard's thread must
-        // be gone (joined), or it would see its own stale over-budget window
+        // be gone (joined), or it would see its own stale, long-idle window
         // and force the device off again within one poll interval.
         let dev2 = FakeDev::new();
         let src2 = armed_source_rt(&dev2, 60_000);
@@ -2436,7 +3236,7 @@ mod emitter_watchdog_tests {
     }
 
     /// N2: `.spawn().ok()` used to silently drop the watchdog — the exact
-    /// B1 gap (cap enforced only on frame demand), invisibly. An activated
+    /// B1 gap (nothing darkens an emitter nobody reads from), invisibly. An activated
     /// guard whose watchdog thread cannot be spawned must fail closed:
     /// darken the lit emitter, then refuse the guard so the caller fails the
     /// capture open instead of degrading.
@@ -2444,7 +3244,7 @@ mod emitter_watchdog_tests {
     fn failed_watchdog_spawn_forces_off_and_fails_the_guard() {
         let dev = FakeDev::new();
         let mut xu = Box::new(SafeXu::new(dev.clone()));
-        let cfg = emitter_test_support::msxu_cfg(MAX_ON_MS);
+        let cfg = emitter_test_support::msxu_cfg(IDLE_LIMIT_MS);
         let outcome = {
             let mut ctrl = EmitterController::new(xu.as_mut(), &cfg);
             match ctrl.apply_on_gated(&EnvConsent) {
@@ -2462,7 +3262,7 @@ mod emitter_watchdog_tests {
             xu,
             Some(cfg),
             outcome,
-            MAX_ON_MS,
+            IDLE_LIMIT_MS,
             DEFAULT_COOLDOWN_MS,
             Box::new(SystemClock),
             FAST_POLL,
@@ -2492,7 +3292,7 @@ mod emitter_watchdog_tests {
             Box::new(SafeXu::new(dev.clone())),
             None,
             ApplyOutcome::SkippedAlwaysOn,
-            MAX_ON_MS,
+            IDLE_LIMIT_MS,
             DEFAULT_COOLDOWN_MS,
             Box::new(SystemClock),
             FAST_POLL,
@@ -2503,5 +3303,399 @@ mod emitter_watchdog_tests {
             "a non-activatable guard needs no watchdog and must not fail: {:?}",
             r.err()
         );
+    }
+}
+
+/// Opening a capture next to one that is running (issue #59).
+#[cfg(test)]
+mod open_order_tests {
+    use super::emitter_test_support::{
+        msxu_cfg, EndlessTestStreamer, FakeDev, PAYLOAD_OFF, PAYLOAD_ON,
+    };
+    use super::*;
+    use crate::lifecycle::MockClock;
+    use namtor_capture::frame::PixFmt;
+    use namtor_capture::ir_uvc::{ParityPolicy, RawFrame, Streamer};
+    use namtor_capture::source::{CaptureError, SourceCaps, Spectrum};
+
+    /// Poll so long that the watchdog thread sleeps through the test.
+    const DORMANT_POLL: Duration = Duration::from_secs(60);
+
+    fn caps() -> SourceCaps {
+        SourceCaps {
+            spectrum: Spectrum::Ir,
+            format: PixFmt::Grey8,
+            width: 64,
+            height: 64,
+            fps: 30,
+            has_metadata: false,
+        }
+    }
+
+    fn busy() -> CaptureError {
+        CaptureError::Busy("in use by another program (V4L2 VIDIOC_S_FMT returned EBUSY)".into())
+    }
+
+    /// One open of the camera whose emitter control is `dev`, the way the
+    /// capture factory does it, with `stream` standing in for the V4L2 node.
+    fn open<S: Streamer>(
+        dev: &FakeDev,
+        clock: &MockClock,
+        stream: Result<S, CaptureError>,
+    ) -> Result<EmitterSource<S, ParityPolicy, FakeDev>, crate::DaemonError> {
+        let cfg = msxu_cfg(2000);
+        open_capture(
+            Path::new("/dev/video-test"),
+            || stream,
+            caps(),
+            || {
+                arm_emitter(
+                    Box::new(SafeXu::new(dev.clone())),
+                    &cfg,
+                    Box::new(clock.clone()),
+                    DORMANT_POLL,
+                )
+            },
+            Some(&cfg),
+        )
+    }
+
+    /// The regression: a PAM authentication, or a second `StartEnrollment`,
+    /// that arrives while a scan is running opens the camera a second time.
+    /// The driver refuses the stream, and the open used to have armed the
+    /// emitter by then: off, on, and off again when its guard was dropped.
+    /// The scan that was running went dark and stayed dark, because its own
+    /// guard still believed the emitter on.
+    #[test]
+    fn a_second_open_that_fails_leaves_the_running_emitter_alone() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let mut running = open(&dev, &clock, Ok(EndlessTestStreamer)).expect("first open");
+        running.next_frame().expect("a frame").expect("a frame");
+        assert_eq!(dev.current(), PAYLOAD_ON, "precondition: the scan is lit");
+        let writes = dev.attempts_total();
+
+        let second = open::<EndlessTestStreamer>(&dev, &clock, Err(busy()));
+
+        assert!(
+            matches!(second, Err(crate::DaemonError::CameraBusy(_))),
+            "the second open is refused as busy"
+        );
+        assert_eq!(
+            dev.attempts_total(),
+            writes,
+            "an open that fails must not have written the emitter control"
+        );
+        assert_eq!(
+            dev.current(),
+            PAYLOAD_ON,
+            "the emitter of the scan that is running must stay on"
+        );
+        running.next_frame().expect("a frame").expect("a frame");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        drop(running);
+        assert_eq!(dev.current(), PAYLOAD_OFF, "its own end still darkens");
+    }
+
+    /// A stream that opens and then cannot be taken: the buffers are
+    /// refused, as they are when the other holder got there in between.
+    struct WillNotStart;
+
+    impl Streamer for WillNotStart {
+        fn take(&mut self, _buffer_count: u32) -> Result<(), CaptureError> {
+            Err(CaptureError::Busy(
+                "in use by another program (V4L2 VIDIOC_REQBUFS returned EBUSY)".into(),
+            ))
+        }
+        fn next_raw(&mut self) -> Result<RawFrame, CaptureError> {
+            Err(CaptureError::NotStarted)
+        }
+    }
+
+    #[test]
+    fn a_stream_that_will_not_start_leaves_the_emitter_alone_too() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let running = open(&dev, &clock, Ok(EndlessTestStreamer)).expect("first open");
+        let writes = dev.attempts_total();
+
+        let second = open(&dev, &clock, Ok(WillNotStart));
+
+        assert!(matches!(second, Err(crate::DaemonError::CameraBusy(_))));
+        assert_eq!(dev.attempts_total(), writes);
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        drop(running);
+    }
+
+    /// A stopped capture gives the camera up (the user is on the Review
+    /// page), so an authentication can have it meanwhile. The scan is then
+    /// saved or discarded while the authentication is still measuring: its
+    /// guard is dropped, and the drop used to force the control off whatever
+    /// the guard had last written. That is #59 from the other side.
+    #[test]
+    fn a_stopped_capture_that_ends_leaves_another_captures_emitter_alone() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let mut scan = open(&dev, &clock, Ok(EndlessTestStreamer)).expect("the scan");
+        scan.next_frame().expect("a frame");
+        scan.stop();
+        assert_eq!(dev.current(), PAYLOAD_OFF, "a stopped scan is dark");
+
+        let mut auth = open(&dev, &clock, Ok(EndlessTestStreamer)).expect("the authentication");
+        auth.next_frame().expect("a frame");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        let writes = dev.attempts_total();
+
+        drop(scan);
+
+        assert_eq!(
+            dev.attempts_total(),
+            writes,
+            "a capture that is dark already has nothing to switch off"
+        );
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        auth.next_frame().expect("a frame");
+        drop(auth);
+        assert_eq!(dev.current(), PAYLOAD_OFF);
+    }
+
+    /// A stream that can be taken while `free` says so, and is busy
+    /// otherwise: the camera as a stopped capture finds it when another has
+    /// taken it.
+    struct Contended {
+        free: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Streamer for Contended {
+        fn take(&mut self, _buffer_count: u32) -> Result<(), CaptureError> {
+            if self.free.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(busy())
+            }
+        }
+        fn next_raw(&mut self) -> Result<RawFrame, CaptureError> {
+            EndlessTestStreamer.next_raw()
+        }
+    }
+
+    /// Resume while somebody else has the camera: refused by the stream,
+    /// and so without a write to the control. Once the camera is free again
+    /// the same capture resumes.
+    #[test]
+    fn a_resume_the_stream_refuses_writes_nothing_and_can_be_tried_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let free = std::sync::Arc::new(AtomicBool::new(true));
+        let mut scan = open(&dev, &clock, Ok(Contended { free: free.clone() })).expect("open");
+        scan.stop();
+        clock.advance(Duration::from_secs(5));
+
+        free.store(false, Ordering::SeqCst);
+        let mut auth = open(&dev, &clock, Ok(EndlessTestStreamer)).expect("the authentication");
+        let writes = dev.attempts_total();
+        assert!(matches!(scan.start(), Err(CaptureError::Busy(_))));
+        assert_eq!(dev.attempts_total(), writes, "a refused resume wrote");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        auth.next_frame().expect("a frame");
+        drop(auth);
+
+        free.store(true, Ordering::SeqCst);
+        clock.advance(Duration::from_secs(1));
+        scan.start().expect("the camera is free again");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        scan.next_frame().expect("a frame").expect("a frame");
+    }
+
+    // ---- Take the camera, light the emitter, start the stream ----
+
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// A camera that writes down each step it is asked for together with
+    /// what its emitter control held at that moment, counts the frames
+    /// pulled from it, and can be told that its stream will not start.
+    #[derive(Clone)]
+    struct Stepwise {
+        dev: FakeDev,
+        steps: Arc<Mutex<Vec<String>>>,
+        pulls: Arc<AtomicU64>,
+        will_not_stream: Arc<AtomicBool>,
+    }
+
+    impl Stepwise {
+        fn new(dev: &FakeDev) -> Self {
+            Self {
+                dev: dev.clone(),
+                steps: Arc::default(),
+                pulls: Arc::default(),
+                will_not_stream: Arc::default(),
+            }
+        }
+
+        fn note(&self, step: &str) {
+            let emitter = if self.dev.current() == PAYLOAD_ON {
+                "lit"
+            } else {
+                "dark"
+            };
+            self.steps
+                .lock()
+                .unwrap()
+                .push(format!("{step}, emitter {emitter}"));
+        }
+
+        /// The steps since this was last asked.
+        fn steps(&self) -> Vec<String> {
+            std::mem::take(&mut *self.steps.lock().unwrap())
+        }
+
+        fn pulls(&self) -> u64 {
+            self.pulls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Streamer for Stepwise {
+        fn take(&mut self, _buffer_count: u32) -> Result<(), CaptureError> {
+            self.note("take");
+            Ok(())
+        }
+        fn stream_on(&mut self, _buffer_count: u32) -> Result<(), CaptureError> {
+            self.note("stream on");
+            if self.will_not_stream.load(Ordering::SeqCst) {
+                return Err(CaptureError::Device("VIDIOC_STREAMON: ENOSPC".into()));
+            }
+            Ok(())
+        }
+        fn stop(&mut self) {
+            self.note("stop");
+        }
+        fn next_raw(&mut self) -> Result<RawFrame, CaptureError> {
+            self.pulls.fetch_add(1, Ordering::SeqCst);
+            EndlessTestStreamer.next_raw()
+        }
+    }
+
+    /// The order of an open. The camera is taken while nothing has been
+    /// written, so a camera somebody else holds is never written to; the
+    /// emitter is lit before the stream starts, so no frame is produced
+    /// under the old light and the stream is not blanked by a mode switch
+    /// in the middle of it (about 390 ms on the reference camera, which a
+    /// stream-first open added to every authentication).
+    #[test]
+    fn an_open_takes_the_camera_lights_the_emitter_and_then_streams() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let camera = Stepwise::new(&dev);
+
+        let mut capture = open(&dev, &clock, Ok(camera.clone())).expect("open");
+
+        assert_eq!(
+            camera.steps(),
+            ["take, emitter dark", "stream on, emitter lit"]
+        );
+        // Every frame the stream delivers was captured after the turn-on,
+        // so the first one pulled is the first one handed out.
+        capture.next_frame().expect("a frame").expect("a frame");
+        assert_eq!(camera.pulls(), 1, "nothing to drain after an open");
+    }
+
+    /// The camera was taken and the emitter lit, and then the stream does
+    /// not start (no bandwidth on the bus, the device gone). Nobody will
+    /// read frames under that light: it is forced off again before the open
+    /// reports its failure, and the buffers are given back.
+    #[test]
+    fn an_open_whose_stream_will_not_start_leaves_the_emitter_dark_and_the_camera_free() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let camera = Stepwise::new(&dev);
+        camera.will_not_stream.store(true, Ordering::SeqCst);
+
+        let opened = open(&dev, &clock, Ok(camera.clone()));
+
+        assert!(
+            matches!(opened, Err(crate::DaemonError::Capture(ref m)) if m.contains("STREAMON")),
+            "the open fails with the stream's error"
+        );
+        assert_eq!(dev.on_writes(), 1, "precondition: the emitter had been lit");
+        assert_eq!(
+            dev.current(),
+            PAYLOAD_OFF,
+            "and is dark when the open returns"
+        );
+        assert_eq!(
+            camera.steps(),
+            [
+                "take, emitter dark",
+                "stream on, emitter lit",
+                "stop, emitter dark"
+            ],
+            "darkened first, then the camera given back"
+        );
+    }
+
+    /// Resume is the same three steps, and the frames of the new stream are
+    /// handed out from the first.
+    #[test]
+    fn a_resume_takes_the_camera_lights_the_emitter_and_then_streams() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let camera = Stepwise::new(&dev);
+        let mut capture = open(&dev, &clock, Ok(camera.clone())).expect("open");
+        capture.next_frame().expect("a frame");
+        capture.stop();
+        assert_eq!(dev.current(), PAYLOAD_OFF);
+        clock.advance(Duration::from_secs(5));
+        let _ = camera.steps();
+        let pulled = camera.pulls();
+
+        capture.start().expect("resume");
+
+        assert_eq!(
+            camera.steps(),
+            ["take, emitter dark", "stream on, emitter lit"]
+        );
+        capture.next_frame().expect("a frame").expect("a frame");
+        assert_eq!(
+            camera.pulls() - pulled,
+            1,
+            "a stream that was started after the turn-on has nothing to drain"
+        );
+    }
+
+    /// And a resume whose stream will not start ends dark, with the camera
+    /// given back, and can be tried again.
+    #[test]
+    fn a_resume_whose_stream_will_not_start_goes_dark_again_and_can_be_tried_again() {
+        let dev = FakeDev::new();
+        let clock = MockClock::new(Instant::now());
+        let camera = Stepwise::new(&dev);
+        let mut capture = open(&dev, &clock, Ok(camera.clone())).expect("open");
+        capture.stop();
+        clock.advance(Duration::from_secs(5));
+        let _ = camera.steps();
+
+        camera.will_not_stream.store(true, Ordering::SeqCst);
+        let on_writes = dev.on_writes();
+        assert!(matches!(capture.start(), Err(CaptureError::Device(_))));
+        assert_eq!(dev.on_writes(), on_writes + 1, "precondition: it was lit");
+        assert_eq!(dev.current(), PAYLOAD_OFF, "dark when the resume returns");
+        assert_eq!(
+            camera.steps(),
+            [
+                "take, emitter dark",
+                "stream on, emitter lit",
+                "stop, emitter dark"
+            ]
+        );
+        assert!(capture.next_frame().is_err(), "and not started");
+
+        camera.will_not_stream.store(false, Ordering::SeqCst);
+        clock.advance(Duration::from_secs(1));
+        capture.start().expect("the stream starts now");
+        assert_eq!(dev.current(), PAYLOAD_ON);
+        capture.next_frame().expect("a frame").expect("a frame");
     }
 }

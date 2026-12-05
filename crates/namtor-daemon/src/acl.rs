@@ -35,6 +35,39 @@ pub fn authorise(creds: &PeerCreds, namtor_auth_gid: u32) -> bool {
     creds.uid == 0 || creds.gid == namtor_auth_gid
 }
 
+/// Who may use the PAM socket.
+///
+/// A type of its own because "the group could not be resolved" is not a
+/// group. The daemon used to stand a gid of 0 in for it, which
+/// [`authorise`] reads as "the auth group is root's": every peer whose
+/// group is 0 was let in, whatever its user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketAcl {
+    /// Root, and peers whose group is `namtor-auth`, by its gid (spec §3.2).
+    AuthGroup(u32),
+    /// `namtor-auth` could not be resolved, so no peer can be shown to be a
+    /// member of it: root and the daemon's own user, and nobody else.
+    OwnerOnly,
+}
+
+impl SocketAcl {
+    /// Whether a peer with `creds` may use the socket of a daemon that runs
+    /// as `own_uid`.
+    pub fn permits(self, creds: &PeerCreds, own_uid: u32) -> bool {
+        match self {
+            Self::AuthGroup(gid) => authorise(creds, gid),
+            Self::OwnerOnly => creds.uid == 0 || creds.uid == own_uid,
+        }
+    }
+}
+
+impl From<u32> for SocketAcl {
+    /// A bare gid is the gid of `namtor-auth`.
+    fn from(namtor_auth_gid: u32) -> Self {
+        Self::AuthGroup(namtor_auth_gid)
+    }
+}
+
 /// Resolve the `namtor-auth` group's GID from `/etc/group`.
 ///
 /// Returns an error if the group is not found.
@@ -137,6 +170,35 @@ mod tests {
             gid: 999,
         };
         assert!(authorise(&root, 1000), "root must pass regardless of gid");
+    }
+
+    /// With the group, the ACL is `authorise`: root and the group.
+    #[test]
+    fn an_auth_group_acl_is_root_and_the_group() {
+        let acl = SocketAcl::from(998);
+        assert_eq!(acl, SocketAcl::AuthGroup(998));
+        let peer = |uid, gid| PeerCreds { pid: 1, uid, gid };
+        assert!(acl.permits(&peer(0, 0), 970));
+        assert!(acl.permits(&peer(120, 998), 970));
+        assert!(!acl.permits(&peer(120, 120), 970));
+        assert!(
+            !acl.permits(&peer(970, 970), 970),
+            "the daemon's own user is not a member unless its group says so"
+        );
+    }
+
+    /// Without it, the group does not come into it at all: gid 0 is a group
+    /// like any other, and it used to be what the daemon fell back to.
+    #[test]
+    fn an_owner_only_acl_is_root_and_the_daemon_whatever_the_group() {
+        let acl = SocketAcl::OwnerOnly;
+        let peer = |uid, gid| PeerCreds { pid: 1, uid, gid };
+        assert!(acl.permits(&peer(0, 0), 970));
+        assert!(acl.permits(&peer(0, 12345), 970));
+        assert!(acl.permits(&peer(970, 970), 970));
+        for gid in [0, 970, 998, 1000, u32::MAX] {
+            assert!(!acl.permits(&peer(1000, gid), 970), "gid {gid}");
+        }
     }
 
     #[test]

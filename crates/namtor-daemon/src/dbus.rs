@@ -27,7 +27,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 use crate::acl::PeerCreds;
 use crate::daemon::CaptureFactory;
 use crate::manager::contract;
-use crate::manager::session::{EmbedSource, EnrollmentCapture, DEFAULT_MAX_RESERVOIR};
+use crate::manager::session::{
+    CapturePhase, EmbedSource, EnrollmentCapture, DEFAULT_MAX_RESERVOIR,
+};
 use crate::manager::store::{map_store_error, NullProfileStore, ProfileStore};
 use crate::DaemonError;
 use namtor_capture::source::CaptureSource;
@@ -39,8 +41,18 @@ use zbus::zvariant::Type;
 /// frozen contract so there is a single source of truth.
 pub use crate::manager::contract::API_VERSION;
 
-/// Polkit action identifiers (spec §9.1).
+/// What a caller is asking to do, and the one polkit action behind all of it
+/// (spec §9.1).
+///
+/// The operation names say which kind of change a method makes; they appear
+/// in refusals and let a test authority tell operations apart. They are not
+/// polkit action ids. The package declares a single action, [`MANAGE`]:
+/// a caller who has unlocked it may do everything, one who has not may
+/// change nothing.
 pub mod action {
+    /// The polkit action the package declares
+    /// (`packaging/polkit-1/actions/org.namtor.policy`).
+    pub const MANAGE: &str = "org.namtor.manage";
     pub const ENROLL_SELF: &str = "org.namtor.enroll-self";
     pub const ENROLL_OTHER: &str = "org.namtor.enroll-other";
     pub const DELETE: &str = "org.namtor.delete";
@@ -62,9 +74,18 @@ const MAX_ID_LEN: usize = 256;
 /// Maximum number of concurrent enrollment sessions. Bounds resource usage
 /// under rapid-call fuzzing; excess sessions are rejected with `State`.
 const MAX_SESSIONS: usize = 64;
+/// How many ids a commit draws before it gives up on finding a free one. Ids
+/// are random; a second draw is already a one-in-billions event.
+const PROFILE_ID_DRAWS: usize = 4;
 
-/// Reject an oversized or empty name. Returns the validated name on success.
-fn validate_name(name: &str) -> Result<&str, ApiError> {
+/// Reject a name that is empty, oversized, or not plain text. Returns the
+/// validated name on success. The refusal never repeats the name: what a
+/// peer sends is not sent back to it at any length.
+///
+/// A name is shown in the settings app, in a terminal and in the journal, so
+/// control characters (a line break, an escape sequence) are not part of
+/// one.
+pub(crate) fn validate_name(name: &str) -> Result<&str, ApiError> {
     if name.is_empty() {
         return Err(ApiError::State("name must not be empty".into()));
     }
@@ -74,7 +95,28 @@ fn validate_name(name: &str) -> Result<&str, ApiError> {
             "name length {len} exceeds maximum {MAX_NAME_LEN}"
         )));
     }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::State(
+            "name must not contain control characters".into(),
+        ));
+    }
     Ok(name)
+}
+
+/// A new id for a profile: `profile-` and eight hex digits, drawn at random.
+///
+/// Not derived from anything that starts over. Ids used to be the session's
+/// name with `profile-` in front, sessions are counted from 1 by every
+/// daemon, and the store refuses an id it already holds: the first scan
+/// after a restart could not be saved (issue #53). Thirty-two random bits
+/// are not unique by themselves, and do not have to be: whoever stores the
+/// profile draws again when the store says the id is taken.
+///
+/// The shape is for people, who read an id in `namtor-cli list` and type it
+/// after `namtor-cli remove`: short, one word, nothing a shell has to quote.
+/// Nothing parses it; [`validate_id`] is all the other methods ask of an id.
+pub(crate) fn new_profile_id() -> String {
+    format!("profile-{:08x}", rand::random::<u32>())
 }
 
 /// Reject an oversized or empty identifier. Returns the validated id on success.
@@ -251,9 +293,82 @@ pub enum AuthzDecision {
     Denied,
 }
 
+/// What came of asking a user to unlock the manager.
+///
+/// A refusal and "nobody could be asked" are different things to whoever is
+/// looking at the settings app: after the first there is a password to type
+/// again, after the second there is not (issue #58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnlockAnswer {
+    /// The user authenticated as an administrator.
+    Granted,
+    /// Somebody decided, and the answer is no: a wrong password, a dialog
+    /// the user dismissed, or a polkit rule that refuses outright.
+    Refused,
+    /// Nobody could be asked.
+    Unavailable(NobodyToAsk),
+}
+
+/// Why nobody could be asked to unlock the manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NobodyToAsk {
+    /// polkit would have asked, and the caller's session has no
+    /// authentication agent to put up the dialog.
+    NoAgent,
+    /// polkit did not answer the question: it cannot be reached, does not
+    /// know the action, or answered something this daemon cannot read.
+    NoPolkit,
+    /// The dialog was not answered in time.
+    TimedOut,
+    /// The daemon withdrew the question, because the caller left the bus.
+    Withdrawn,
+}
+
+impl NobodyToAsk {
+    /// What the caller is told. Fixed words: what polkit said, if anything,
+    /// goes to the journal and not to the caller.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::NoAgent => "no authentication agent is running in this session",
+            Self::NoPolkit => "polkit could not be asked",
+            Self::TimedOut => "the password dialog was not answered in time",
+            Self::Withdrawn => "the request was withdrawn",
+        }
+    }
+}
+
 /// Abstraction over polkit so the reference impl can run under a stub in tests.
 pub trait PolkitAuthority {
+    /// Whether `peer` may perform `action` now. Never raises a dialog.
     fn check(&self, action: &str, peer: &PeerIdentity, target_uid: u32) -> AuthzDecision;
+
+    /// Ask the user behind `peer` to authenticate as an administrator. This
+    /// is the only call that may raise a dialog, and it returns when the
+    /// dialog has been answered. `request` names the question, so that
+    /// [`Self::cancel_unlock`] can withdraw it.
+    ///
+    /// A yes is not remembered by this call. Whoever asked makes sure the
+    /// caller is still there to be unlocked, and then says so with
+    /// [`Self::remember`].
+    ///
+    /// The default is for authorities with nobody to ask: it answers what
+    /// [`Self::check`] answers for [`action::MANAGE`].
+    fn ask_unlock(&self, peer: &PeerIdentity, _request: &str) -> UnlockAnswer {
+        match self.check(action::MANAGE, peer, peer.uid) {
+            AuthzDecision::Allowed => UnlockAnswer::Granted,
+            AuthzDecision::Challenge | AuthzDecision::Denied => UnlockAnswer::Refused,
+        }
+    }
+
+    /// Withdraw the question `request`: nobody is waiting for its answer any
+    /// more, and its dialog should go. Does not wait for that to happen.
+    fn cancel_unlock(&self, _request: &str) {}
+
+    /// `bus_name` was granted an unlock. It holds until [`Self::forget`].
+    fn remember(&self, _bus_name: &str) {}
+
+    /// `bus_name` has left the bus; whatever was remembered for it is void.
+    fn forget(&self, _bus_name: &str) {}
 }
 
 /// Real polkit authority backed by `org.freedesktop.PolicyKit1.Authority` on the
@@ -575,6 +690,85 @@ impl<P: PolkitAuthority> ManagerService<P> {
         }
     }
 
+    /// Whether `peer` may cancel or commit `session_id` (issue #58).
+    ///
+    /// It has to pass what every method that changes something asks, and
+    /// then be the connection that started the session, or root. Both
+    /// methods used to take the session id as all the authority they
+    /// needed.
+    ///
+    /// Asked before the caller is told whether the session exists: one that
+    /// has not unlocked gets `Challenge` either way. The question is asked
+    /// about the session's user where there is a session and about the
+    /// caller's own otherwise; the daemon's authority answers the same
+    /// whichever it is.
+    fn authorize_for_session(&self, peer: &PeerIdentity, session_id: &str) -> Result<(), ApiError> {
+        let found = lock(&self.sessions)
+            .get(session_id)
+            .map(|s| (s.target_uid(), s.peer_bus_name().to_string()));
+        let target_uid = found.as_ref().map_or(peer.uid, |(uid, _)| *uid);
+        let action = if peer.uid == target_uid {
+            action::ENROLL_SELF
+        } else {
+            action::ENROLL_OTHER
+        };
+        self.authz(action, peer, target_uid)?;
+        if let Some((_, owner)) = found {
+            // A peer with no bus name owns nothing: two socket peers have
+            // the same (empty) name.
+            let is_owner = !peer.bus_name.is_empty() && peer.bus_name == owner;
+            if !is_owner && peer.uid != 0 {
+                return Err(ApiError::Denied {
+                    action: "session: not the connection that started it".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Store what the stopped session `session_id` has gathered as a new
+    /// profile of `target_uid`, and return the profile's id. The session is
+    /// left as it is.
+    fn store_session(
+        &self,
+        session_id: &str,
+        target_uid: u32,
+        name: &str,
+    ) -> Result<String, ApiError> {
+        for _ in 0..PROFILE_ID_DRAWS {
+            // Selected anew on every draw: the store takes them by value.
+            let templates = {
+                let sessions = lock(&self.sessions);
+                let s = sessions
+                    .get(session_id)
+                    .ok_or_else(|| ApiError::SessionNotFound(session_id.into()))?;
+                s.templates_for_commit()?.templates
+            };
+            let profile_id = new_profile_id();
+            let record = ProfileRecord {
+                profile_id: ProfileId(profile_id.clone()),
+                display_name: name.to_string(),
+                enabled: true,
+                uid: target_uid,
+                model_id: PROFILE_MODEL_ID.into(),
+                created_at_us: now_us(),
+                schema_version: 1,
+                last_used_us: 0,
+                extrinsics: None,
+            };
+            let _guard = lock(&self.store_lock);
+            match self.store.create_profile(target_uid, record, templates) {
+                Ok(()) => return Ok(profile_id),
+                // The id is taken. Not the caller's problem: draw another.
+                Err(namtor_store::store::StoreError::ProfileExists(_)) => continue,
+                Err(e) => return Err(map_store_error(e)),
+            }
+        }
+        Err(ApiError::State(
+            "no free profile id was found; try again".into(),
+        ))
+    }
+
     fn push_status_changed(&self) {
         let st = self.snapshot_status();
         lock(&self.signals).push(ManagerSignal::StatusChanged(st));
@@ -654,9 +848,11 @@ pub trait ProfileApi {
         target_uid: u32,
         name: &str,
     ) -> Result<String, ApiError>;
-    /// `CancelEnrollment(session)`. Disarms; no profile is written.
+    /// `CancelEnrollment(session)`. Disarms; no profile is written. For the
+    /// connection that started the session, and for root.
     fn cancel_enrollment(&self, peer: &PeerIdentity, session_id: &str) -> Result<(), ApiError>;
-    /// `CommitProfile(session) → profile`. Finalises a session into a profile.
+    /// `CommitProfile(session) → profile`. Finalises a session into a
+    /// profile. For the connection that started the session, and for root.
     fn commit_profile(&self, peer: &PeerIdentity, session_id: &str) -> Result<String, ApiError>;
     /// `ReviewProfile(uid, id) → (sbs)`. Coarse re-review of an existing
     /// profile; never returns a score or threshold.
@@ -759,8 +955,9 @@ impl<P: PolkitAuthority> ProfileApi for ManagerService<P> {
         Ok(sid)
     }
 
-    fn cancel_enrollment(&self, _peer: &PeerIdentity, session_id: &str) -> Result<(), ApiError> {
+    fn cancel_enrollment(&self, peer: &PeerIdentity, session_id: &str) -> Result<(), ApiError> {
         validate_id(session_id)?;
+        self.authorize_for_session(peer, session_id)?;
         let disarmed = {
             let mut sessions = lock(&self.sessions);
             if let Some(mut s) = sessions.remove(session_id) {
@@ -782,63 +979,54 @@ impl<P: PolkitAuthority> ProfileApi for ManagerService<P> {
         Ok(())
     }
 
-    fn commit_profile(&self, _peer: &PeerIdentity, session_id: &str) -> Result<String, ApiError> {
+    /// The session ends only once the store has taken the profile. A commit
+    /// the store refuses leaves it stopped, with what it gathered, to be
+    /// committed again or cancelled (issue #53). A capture that fails on the
+    /// way has nothing left to keep, and the session goes with it.
+    fn commit_profile(&self, peer: &PeerIdentity, session_id: &str) -> Result<String, ApiError> {
         validate_id(session_id)?;
-        let (target_uid, name, finished) = {
+        self.authorize_for_session(peer, session_id)?;
+        let (target_uid, name) = {
             let mut sessions = lock(&self.sessions);
-            let s = match sessions.remove(session_id) {
-                Some(s) => s,
-                None => return Err(ApiError::SessionNotFound(session_id.into())),
+            let Some(s) = sessions.get_mut(session_id) else {
+                return Err(ApiError::SessionNotFound(session_id.into()));
             };
-            let mut s = s;
             let uid = s.target_uid();
-            let name = s.name().to_string();
-            // If the session has a capture source, drain it to completion so
-            // start→commit without explicit pumps still produces templates.
-            if let Err(e) = s.pump_until_exhausted() {
-                s.cancel();
+            // A session that is still capturing is drained to completion,
+            // so that start→commit without explicit pumps produces
+            // templates. One that an earlier, refused commit has stopped
+            // already is not pumped again.
+            let stopped = if s.phase() == CapturePhase::Capturing {
+                s.pump_until_exhausted().and_then(|()| s.stop())
+            } else {
+                s.stop()
+            };
+            if let Err(e) = stopped {
                 drop(sessions);
                 self.teardown_session(session_id, uid);
                 return Err(e);
             }
-            if let Err(e) = s.stop() {
-                s.cancel();
-                drop(sessions);
-                self.teardown_session(session_id, uid);
-                return Err(e);
-            }
-            match s.finish() {
-                Ok(finished) => (uid, name, finished),
-                Err(e) => {
-                    s.cancel();
-                    drop(sessions);
-                    self.teardown_session(session_id, uid);
-                    return Err(e);
+            (uid, s.name().to_string())
+        };
+        // Stopped: whatever comes of the save, the emitter is dark.
+        let was_armed = std::mem::replace(&mut *lock(&self.emitter_armed), false);
+
+        let stored = self.store_session(session_id, target_uid, &name);
+        let profile_id = match stored {
+            Ok(profile_id) => profile_id,
+            Err(e) => {
+                if was_armed {
+                    self.push_status_changed();
                 }
+                return Err(e);
             }
         };
-        let was_armed = *lock(&self.emitter_armed);
-        *lock(&self.emitter_armed) = false;
+        // Stored: now the session is over, and what it held is zeroized.
+        if let Some(mut s) = lock(&self.sessions).remove(session_id) {
+            s.cancel();
+        }
         lock(&self.active_per_uid).remove(&target_uid);
 
-        let profile_id = format!("profile-{}", session_id);
-        let record = ProfileRecord {
-            profile_id: ProfileId(profile_id.clone()),
-            display_name: name,
-            enabled: true,
-            uid: target_uid,
-            model_id: PROFILE_MODEL_ID.into(),
-            created_at_us: now_us(),
-            schema_version: 1,
-            last_used_us: 0,
-            extrinsics: None,
-        };
-        {
-            let _guard = lock(&self.store_lock);
-            self.store
-                .create_profile(target_uid, record, finished.templates)
-                .map_err(map_store_error)?;
-        }
         *lock(&self.store_gen) += 1;
         let mut sigs = lock(&self.signals);
         sigs.push(ManagerSignal::EnrollmentCompleted {
@@ -1009,6 +1197,117 @@ impl<P: PolkitAuthority> ProfileApi for ManagerService<P> {
 /// Delegates to the frozen contract so there is a single source of truth.
 pub fn introspect_xml() -> &'static str {
     contract::INTROSPECTION_XML
+}
+
+/// Stand-ins shared by the tests of the v1 and the v3 service.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::{Arc, Mutex};
+
+    use namtor_store::store::StoreError;
+    use namtor_store::template::{ProfileEntry, ProfileId, ProfileRecord, Template};
+
+    use crate::manager::contract::ProtectionStatus;
+    use crate::manager::store::ProfileStore;
+
+    /// A store that refuses its next `refusals` writes of a new profile and
+    /// is an ordinary store otherwise.
+    pub(crate) struct RefusingStore {
+        inner: Arc<dyn ProfileStore>,
+        refusals: Mutex<usize>,
+        /// What each refusal says.
+        refuse_with: fn(&ProfileId) -> StoreError,
+    }
+
+    impl RefusingStore {
+        /// The disk is full for the next `refusals` writes.
+        pub(crate) fn disk_full(inner: Arc<dyn ProfileStore>, refusals: usize) -> Arc<Self> {
+            Arc::new(Self {
+                inner,
+                refusals: Mutex::new(refusals),
+                refuse_with: |_| StoreError::Io(std::io::Error::other("no space left on device")),
+            })
+        }
+
+        /// The next `refusals` ids offered are said to be taken.
+        pub(crate) fn id_taken(inner: Arc<dyn ProfileStore>, refusals: usize) -> Arc<Self> {
+            Arc::new(Self {
+                inner,
+                refusals: Mutex::new(refusals),
+                refuse_with: |id| StoreError::ProfileExists(id.0.clone()),
+            })
+        }
+    }
+
+    impl ProfileStore for RefusingStore {
+        fn list_profiles(&self, uid: u32) -> Result<Vec<ProfileEntry>, StoreError> {
+            self.inner.list_profiles(uid)
+        }
+        fn create_profile(
+            &self,
+            uid: u32,
+            profile: ProfileRecord,
+            templates: Vec<Template>,
+        ) -> Result<(), StoreError> {
+            {
+                let mut left = super::lock(&self.refusals);
+                if *left > 0 {
+                    *left -= 1;
+                    return Err((self.refuse_with)(&profile.profile_id));
+                }
+            }
+            self.inner.create_profile(uid, profile, templates)
+        }
+        fn get_profile(&self, uid: u32, id: &ProfileId) -> Result<ProfileEntry, StoreError> {
+            self.inner.get_profile(uid, id)
+        }
+        fn rename_profile(
+            &self,
+            uid: u32,
+            id: &ProfileId,
+            new_name: String,
+        ) -> Result<(), StoreError> {
+            self.inner.rename_profile(uid, id, new_name)
+        }
+        fn enable_profile(
+            &self,
+            uid: u32,
+            id: &ProfileId,
+            enabled: bool,
+        ) -> Result<(), StoreError> {
+            self.inner.enable_profile(uid, id, enabled)
+        }
+        fn delete_profile(&self, uid: u32, id: &ProfileId) -> Result<(), StoreError> {
+            self.inner.delete_profile(uid, id)
+        }
+        fn combine_profiles(
+            &self,
+            uid: u32,
+            src: &ProfileId,
+            dst: &ProfileId,
+        ) -> Result<(), StoreError> {
+            self.inner.combine_profiles(uid, src, dst)
+        }
+        fn merge_profile(
+            &self,
+            uid: u32,
+            profile: ProfileRecord,
+            templates: Vec<Template>,
+        ) -> Result<(), StoreError> {
+            self.inner.merge_profile(uid, profile, templates)
+        }
+        fn touch_last_used(
+            &self,
+            uid: u32,
+            id: &ProfileId,
+            last_used_us: u64,
+        ) -> Result<(), StoreError> {
+            self.inner.touch_last_used(uid, id, last_used_us)
+        }
+        fn protection_status(&self) -> ProtectionStatus {
+            self.inner.protection_status()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1921,7 +2220,7 @@ mod tests {
         let svc = ManagerService::new_with_store(StubPolkit, store);
         let sid = svc.start_enrollment(&peer(1000), 1000, "alice").unwrap();
         let pid = svc.commit_profile(&peer(1000), &sid).unwrap();
-        assert_eq!(pid, format!("profile-{sid}"));
+        assert!(pid.starts_with("profile-"), "{pid}");
 
         let _guard = svc.store_lock.lock().unwrap_or_else(|e| e.into_inner());
         let entries = svc.store.list_profiles(1000).unwrap();
@@ -2668,5 +2967,230 @@ mod tests {
             result.is_ok(),
             "long but valid-length id should pass validation (cancel is idempotent), got {result:?}"
         );
+    }
+
+    // ---- Saving a scan (issue #53) ----
+
+    fn seeded_profile(uid: u32, id: &str) -> ProfileRecord {
+        ProfileRecord {
+            profile_id: ProfileId(id.into()),
+            display_name: "from an earlier run".into(),
+            enabled: true,
+            uid,
+            model_id: PROFILE_MODEL_ID.into(),
+            created_at_us: 1,
+            schema_version: 1,
+            last_used_us: 0,
+            extrinsics: None,
+        }
+    }
+
+    /// Sessions are counted from 1 again by every daemon, and a profile used
+    /// to be named after its session: the first commit after a restart was
+    /// refused by the store as "exists".
+    #[test]
+    fn commit_is_not_refused_for_a_profile_an_earlier_daemon_left_behind() {
+        let (_dir, svc) = svc();
+        let sid = svc.start_enrollment(&peer(1000), 1000, "alice").unwrap();
+        let earlier = format!("profile-{sid}");
+        svc.store
+            .create_profile(1000, seeded_profile(1000, &earlier), Vec::new())
+            .expect("seed the earlier profile");
+
+        let saved = svc
+            .commit_profile(&peer(1000), &sid)
+            .expect("the scan is saved");
+
+        assert_ne!(saved, earlier);
+        let ids: Vec<String> = svc
+            .list_profiles(&peer(1000))
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids.len(), 2, "{ids:?}");
+        assert!(ids.contains(&earlier) && ids.contains(&saved), "{ids:?}");
+    }
+
+    #[test]
+    fn profile_ids_are_random_and_of_one_shape() {
+        let (_dir, svc) = svc();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..3 {
+            let sid = svc.start_enrollment(&peer(1000), 1000, "alice").unwrap();
+            let id = svc.commit_profile(&peer(1000), &sid).unwrap();
+            let digits = id
+                .strip_prefix("profile-")
+                .unwrap_or_else(|| panic!("{id} does not start with profile-"));
+            assert_eq!(digits.len(), 8, "{id}");
+            assert!(
+                digits
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{id}"
+            );
+            assert!(!id.contains(&sid), "{id} is named after its session {sid}");
+            assert!(seen.insert(id.clone()), "{id} was handed out twice");
+            validate_id(&id).expect("an id the other methods accept");
+        }
+    }
+
+    /// A commit the store refuses must not cost the scan: the session is
+    /// still there, with its templates, and the commit can be tried again.
+    #[test]
+    fn a_commit_the_store_refuses_can_be_tried_again() {
+        let (_dir, store) = test_store();
+        let refusing = test_support::RefusingStore::disk_full(Arc::clone(&store), 1);
+        let svc = ManagerService::new_with_capture(
+            StubPolkit,
+            refusing,
+            mock_capture_factory(),
+            mock_embed_factory(),
+        );
+        let sid = svc.start_enrollment(&peer(1000), 1000, "alice").unwrap();
+
+        let refused = svc.commit_profile(&peer(1000), &sid).unwrap_err();
+        assert!(matches!(refused, ApiError::Io(_)), "got {refused:?}");
+        assert!(store.list_profiles(1000).unwrap().is_empty());
+        assert!(
+            !*svc.emitter_armed.lock().unwrap(),
+            "the capture is over either way"
+        );
+
+        let saved = svc
+            .commit_profile(&peer(1000), &sid)
+            .expect("the second commit");
+        let stored = store.list_profiles(1000).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].profile.profile_id.0, saved);
+        assert!(
+            !stored[0].templates.is_empty(),
+            "the templates survived the refused commit"
+        );
+        assert!(svc.sessions.lock().unwrap().is_empty());
+        assert!(svc.active_per_uid.lock().unwrap().is_empty());
+    }
+
+    /// ... or given up.
+    #[test]
+    fn a_commit_the_store_refuses_can_be_cancelled() {
+        let (_dir, store) = test_store();
+        let refusing = test_support::RefusingStore::disk_full(Arc::clone(&store), 1);
+        let svc = ManagerService::new_with_capture(
+            StubPolkit,
+            refusing,
+            mock_capture_factory(),
+            mock_embed_factory(),
+        );
+        let sid = svc.start_enrollment(&peer(1000), 1000, "alice").unwrap();
+        svc.commit_profile(&peer(1000), &sid).unwrap_err();
+
+        svc.cancel_enrollment(&peer(1000), &sid).unwrap();
+
+        assert!(svc.sessions.lock().unwrap().is_empty());
+        assert!(svc.active_per_uid.lock().unwrap().is_empty());
+        svc.start_enrollment(&peer(1000), 1000, "alice")
+            .expect("the user is free to start again");
+    }
+
+    // ---- Who may end or save a session (issue #58) ----
+
+    /// A service behind the real authority, and a session started on it by
+    /// a caller that has unlocked.
+    fn locked_down() -> (
+        ManagerService<crate::manager::polkit::SystemPolkit>,
+        PeerIdentity,
+        String,
+    ) {
+        let polkit = crate::manager::polkit::SystemPolkit::for_testing();
+        let owner = peer(1000);
+        polkit.unlock_for_testing(&owner.bus_name);
+        let svc = ManagerService::new(polkit);
+        let sid = svc.start_enrollment(&owner, 1000, "alice").unwrap();
+        (svc, owner, sid)
+    }
+
+    /// `CancelEnrollment` and `CommitProfile` used to ignore who was asking.
+    #[test]
+    fn a_caller_that_has_not_unlocked_can_neither_cancel_nor_commit() {
+        let (svc, _owner, sid) = locked_down();
+        let locked = PeerIdentity::for_testing(1000, ":1.77".into());
+
+        // The same answer for a session that exists and one that does not.
+        for session in [sid.as_str(), "sess-none"] {
+            let cancel = svc.cancel_enrollment(&locked, session).unwrap_err();
+            assert!(
+                matches!(cancel, ApiError::Challenge(_)),
+                "cancel({session}): got {cancel:?}"
+            );
+            let commit = svc.commit_profile(&locked, session).unwrap_err();
+            assert!(
+                matches!(commit, ApiError::Challenge(_)),
+                "commit({session}): got {commit:?}"
+            );
+        }
+        assert!(
+            svc.sessions.lock().unwrap().contains_key(&sid),
+            "the session is untouched"
+        );
+    }
+
+    /// Unlocking lets a caller start sessions of its own. It does not make
+    /// somebody else's session its own.
+    #[test]
+    fn another_connection_can_neither_cancel_nor_commit_a_session() {
+        let (svc, _owner, sid) = locked_down();
+        let other = PeerIdentity::for_testing(1000, ":1.77".into());
+        svc.polkit.unlock_for_testing(&other.bus_name);
+
+        let cancel = svc.cancel_enrollment(&other, &sid).unwrap_err();
+        assert!(matches!(cancel, ApiError::Denied { .. }), "got {cancel:?}");
+        let commit = svc.commit_profile(&other, &sid).unwrap_err();
+        assert!(matches!(commit, ApiError::Denied { .. }), "got {commit:?}");
+        assert!(svc.sessions.lock().unwrap().contains_key(&sid));
+
+        // Cancelling something that is not there stays the no-op it was.
+        svc.cancel_enrollment(&other, "sess-none")
+            .expect("nothing to cancel");
+    }
+
+    #[test]
+    fn the_owner_and_root_can_cancel_a_session() {
+        let (svc, owner, sid) = locked_down();
+        svc.cancel_enrollment(&owner, &sid).expect("the owner");
+        assert!(svc.sessions.lock().unwrap().is_empty());
+
+        let (svc, _owner, sid) = locked_down();
+        let root = PeerIdentity::for_testing(0, ":1.7".into());
+        svc.cancel_enrollment(&root, &sid).expect("root");
+        assert!(svc.sessions.lock().unwrap().is_empty());
+    }
+
+    /// A socket peer has no bus name. Two of them have the same (empty)
+    /// name, which must not count as being the same connection.
+    #[test]
+    fn a_peer_without_a_bus_name_owns_no_session() {
+        let (_dir, svc) = svc();
+        let nameless = PeerIdentity::for_testing(1000, String::new());
+        // StubPolkit lets any peer enrol for its own uid.
+        let sid = svc.start_enrollment(&nameless, 1000, "alice").unwrap();
+
+        let cancel = svc.cancel_enrollment(&nameless, &sid).unwrap_err();
+        assert!(matches!(cancel, ApiError::Denied { .. }), "got {cancel:?}");
+        let commit = svc.commit_profile(&nameless, &sid).unwrap_err();
+        assert!(matches!(commit, ApiError::Denied { .. }), "got {commit:?}");
+    }
+
+    /// A profile name is plain text.
+    #[test]
+    fn a_name_with_control_characters_is_rejected() {
+        let (_dir, svc) = svc();
+        for name in ["two\nlines", "bell\u{7}", "esc\u{1b}[2J"] {
+            let err = svc.start_enrollment(&peer(1000), 1000, name).unwrap_err();
+            assert!(matches!(err, ApiError::State(_)), "got {err:?}");
+            assert!(!err.to_string().contains(name), "{err}");
+        }
+        svc.start_enrollment(&peer(1000), 1000, "Åsa Öberg 顔")
+            .expect("letters of any script");
     }
 }

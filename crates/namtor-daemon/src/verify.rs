@@ -12,18 +12,37 @@
 //!
 //! On any error (no camera, no face, timeout, store failure) returns
 //! `Verdict::Unavailable` or `Verdict::NoMatch` — never `PAM_SUCCESS`.
+//!
+//! # Reading a verification back out of the journal
+//!
+//! At debug level, and only there, every frame pair that was decided and
+//! every attempt leave one line each (`verify pair decided`, `verify attempt
+//! decided`; see [`PairTrace`] for the fields): the verdict and the engine's
+//! own reason, the similarity and the threshold, what each liveness gate
+//! measured and what it was held against, and how much of the frame the face
+//! box covers. Off by default; switched on by itself with
+//!
+//! ```text
+//! RUST_LOG=info,namtor_daemon::verify=debug
+//! ```
+//!
+//! The journal is the one place spec §8.3 lets these go. None of it is logged
+//! at info, and none of it is in what `verify` returns for the PAM reply or
+//! in what the recognition test passes on over D-Bus: those are built from
+//! the [`VerifyOutcome`] as before.
 
+use std::fmt;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use namtor_capture::frame::{EmitterState, Frame};
 use namtor_capture::source::CaptureSource;
-use namtor_pad::{mean_u8, run_analytic_pad, strobe_difference, PadConfig};
+use namtor_pad::{mean_u8, run_analytic_pad, strobe_difference, GateResult, PadConfig, PadVerdict};
 use namtor_proto::pam::Verdict;
 use namtor_recog::{normalize_score_scalar, RecognitionPipeline};
 use namtor_store::{StoreError, TemplateStore};
 use namtor_worker::learned_pad::{
-    evaluate, AnalyticResult, FinalVerdict, LearnedPadBackend, VetoPolicy,
+    evaluate, AnalyticResult, FinalVerdict, LearnedPadBackend, PadResult, VetoPolicy,
 };
 use namtor_worker::WorkerError;
 
@@ -31,6 +50,7 @@ use crate::fusion::{
     geometric_identity_check, EnrollmentTransform, FusionEngine, FusionOutcome, GeometricResult,
     RejectReason,
 };
+use crate::manager::embed::FramePipeline;
 use crate::DaemonError;
 
 /// Default cosine-similarity match threshold. Spec §6.6 Tier 3: the threshold
@@ -41,9 +61,84 @@ pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.45;
 /// Maximum frames to attempt before giving up (spec §3.4: 5 s hard timeout).
 pub const MAX_ATTEMPT_FRAMES: usize = 60;
 
+/// Failed frame pulls in a row after which an attempt gives up on its
+/// capture. One or two are a hiccup; a capture that keeps failing is gone,
+/// and pulling it sixty times in a tight loop helps nobody (issue #68).
+pub const MAX_CONSECUTIVE_CAPTURE_ERRORS: usize = 5;
+
+/// Log target of the verification trace: this module's path, spelled out so
+/// that the filter in the module docs keeps working if the code moves.
+const TRACE_TARGET: &str = "namtor_daemon::verify";
+
+/// What one frame pair measured on its way to its outcome, for the journal.
+/// Filled in as far as the pair got; what it did not reach is logged as `-`.
+///
+/// The line (`verify pair decided`, debug) carries: `pair`, the pair's number
+/// within the attempt; `verdict` and `reason`, the engine's own; `similarity`
+/// (after z-norm) and the `threshold` it had to reach; `detection`, the
+/// detector's confidence; `face_share`, the face box as the gates measure it
+/// over the frame's area, and `face_px`, its size; `on_mean` and `off_mean`,
+/// the brightness of the lit and the unlit half (0–255); for each analytic
+/// gate its statistic, its limit and how it went (`energy`, `energy_min`,
+/// `energy_gate`, and likewise `gradient`, `specular`, and `radial` with
+/// `radial_max`; a gate is `pass`, `fail` or `abstain`); and for the learned
+/// model `learned_live`, `learned_live_min`, `learned_spoof_max` and
+/// `learned`, its verdict.
+///
+/// Numbers about the picture and the decision, and nothing of the face: no
+/// embedding, no template, no pixel.
+#[derive(Default)]
+struct PairTrace {
+    on_mean: Option<f32>,
+    off_mean: Option<f32>,
+    detection: Option<f32>,
+    /// Width and height of the clipped face box, in pixels.
+    face_px: Option<(u32, u32)>,
+    /// Its area over the frame's.
+    face_share: Option<f32>,
+    pad: Option<PadVerdict>,
+    learned: Option<PadResult>,
+}
+
+/// What an attempt went through, for its line in the journal (`verify attempt
+/// decided`, debug): beside the outcome, the frames it was given, the pairs
+/// it judged, the pulls that failed and the templates it compared with.
+#[derive(Default)]
+struct AttemptTrace {
+    frames: usize,
+    pairs: usize,
+    capture_errors: usize,
+    templates: usize,
+}
+
+/// A number for the trace, to three places, or `-` where there is none.
+struct Num(Option<f32>);
+
+impl fmt::Display for Num {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{v:.3}"),
+            None => f.write_str("-"),
+        }
+    }
+}
+
+/// How a gate went, for the trace.
+fn gate_state(gate: Option<&GateResult>) -> &'static str {
+    match gate {
+        None => "-",
+        Some(g) if g.undecided => "abstain",
+        Some(g) if g.pass => "pass",
+        Some(_) => "fail",
+    }
+}
+
 /// The verify engine owns the recognition pipeline and the template store.
 pub struct VerifyEngine {
-    pipeline: RecognitionPipeline,
+    /// Detect → align → embed. Production's is a [`RecognitionPipeline`]; it
+    /// is held as the trait so that the tests can run a whole verification
+    /// without ONNX weights.
+    pipeline: Box<dyn FramePipeline>,
     store: TemplateStore,
     pad_config: PadConfig,
     match_threshold: f32,
@@ -58,6 +153,23 @@ pub struct VerifyOutcome {
     pub verdict: Verdict,
     pub score: f32,
     pub reason: Option<String>,
+}
+
+/// A [`VerifyOutcome`] with the two numbers behind it.
+///
+/// The PAM path never holds one: [`VerifyEngine::verify`] hands back the
+/// outcome alone, and a non-match there carries no score (spec §8.3). The
+/// recognition test (issue #51) is the one reader, and what it may pass on
+/// is decided in [`crate::recognition_test::outcome_of`].
+#[derive(Debug, Clone)]
+pub struct VerifyDetail {
+    pub outcome: VerifyOutcome,
+    /// How similar the frame pair that decided the attempt was to the
+    /// closest enrolled template, after z-norm. `None` when matching did not
+    /// run for that pair: no face, a liveness veto, a failure before it.
+    pub similarity: Option<f32>,
+    /// What `similarity` had to reach.
+    pub threshold: f32,
 }
 
 /// Map a `VerifyOutcome`'s internal reason to the reason that may be sent
@@ -288,7 +400,13 @@ impl VerifyEngine {
     ) -> Result<Self, VerifyError> {
         let pipeline = RecognitionPipeline::new(yunet_path, sface_path, (640, 640))?;
         let store = TemplateStore::open_with_selector(store_dir, key_path, selector)?;
-        Ok(Self {
+        Ok(Self::from_parts(Box::new(pipeline), store))
+    }
+
+    /// An engine over a pipeline and a store that exist already, with the
+    /// defaults [`Self::new`] gives.
+    fn from_parts(pipeline: Box<dyn FramePipeline>, store: TemplateStore) -> Self {
+        Self {
             pipeline,
             store,
             pad_config: PadConfig::default(),
@@ -296,7 +414,7 @@ impl VerifyEngine {
             fusion: None,
             learned_pad: None,
             veto_policy: VetoPolicy::default(),
-        })
+        }
     }
 
     pub fn with_threshold(mut self, threshold: f32) -> Self {
@@ -335,16 +453,57 @@ impl VerifyEngine {
         target_uid: u32,
         deadline: Instant,
     ) -> VerifyOutcome {
+        self.verify_detailed(capture, target_uid, deadline).outcome
+    }
+
+    /// [`Self::verify`], keeping the similarity the deciding frame pair
+    /// reached and the threshold it was held against.
+    ///
+    /// One body for both, so that the recognition test (issue #51) runs what
+    /// an authentication runs and cannot drift from it. The outcome inside
+    /// the detail is the one `verify` returns.
+    pub fn verify_detailed(
+        &mut self,
+        capture: &mut dyn CaptureSource,
+        target_uid: u32,
+        deadline: Instant,
+    ) -> VerifyDetail {
+        let started = Instant::now();
+        let mut trace = AttemptTrace::default();
+        let detail = self.attempt(capture, target_uid, deadline, &mut trace);
+        trace_attempt(target_uid, &detail, &trace, started.elapsed());
+        detail
+    }
+
+    /// The attempt itself; [`Self::verify_detailed`] writes its line once it
+    /// is over, whichever `return` ended it.
+    fn attempt(
+        &mut self,
+        capture: &mut dyn CaptureSource,
+        target_uid: u32,
+        deadline: Instant,
+        trace: &mut AttemptTrace,
+    ) -> VerifyDetail {
+        let threshold = self.match_threshold;
+        let detail = |outcome: VerifyOutcome, similarity: Option<f32>| VerifyDetail {
+            outcome,
+            similarity,
+            threshold,
+        };
+
         // 1. Load the user's enrolled templates.
         let record = match self.store.load(target_uid) {
             Ok(r) => r,
-            Err(StoreError::NotFound(_)) => return VerifyOutcome::no_match("no enrollment"),
-            Err(_) => return VerifyOutcome::unavailable("store error"),
+            Err(StoreError::NotFound(_)) => {
+                return detail(VerifyOutcome::no_match("no enrollment"), None)
+            }
+            Err(_) => return detail(VerifyOutcome::unavailable("store error"), None),
         };
 
         if record.templates.is_empty() {
-            return VerifyOutcome::no_match("empty enrollment");
+            return detail(VerifyOutcome::no_match("empty enrollment"), None);
         }
+        trace.templates = record.templates.len();
 
         // 2. Build fusion engine from enrollment extrinsics if present.
         let fusion_engine = self.fusion.clone().or_else(|| {
@@ -364,15 +523,26 @@ impl VerifyEngine {
         let mut last_on_frame: Option<Frame> = None;
         let mut last_off_frame: Option<Frame> = None;
         let mut last_outcome = VerifyOutcome::no_match("timeout");
+        let mut last_similarity: Option<f32> = None;
         let mut attempts = 0usize;
+        let mut errors_in_a_row = 0usize;
 
         while attempts < MAX_ATTEMPT_FRAMES && Instant::now() < deadline {
             attempts += 1;
             let frame = match capture.next_frame() {
                 Ok(Some(f)) => f,
                 Ok(None) => break,
-                Err(_) => continue,
+                Err(_) => {
+                    trace.capture_errors += 1;
+                    errors_in_a_row += 1;
+                    if errors_in_a_row >= MAX_CONSECUTIVE_CAPTURE_ERRORS {
+                        break;
+                    }
+                    continue;
+                }
             };
+            errors_in_a_row = 0;
+            trace.frames += 1;
 
             // Pair frames by emitter state.
             match frame.emitter {
@@ -400,6 +570,8 @@ impl VerifyEngine {
                     }),
                     _ => None,
                 };
+                let mut similarity = None;
+                let mut measured = PairTrace::default();
                 let outcome = self.verify_pair(
                     on,
                     off,
@@ -407,24 +579,44 @@ impl VerifyEngine {
                     &record.meta.znorm_mean,
                     &record.meta.znorm_std,
                     fusion_ctx,
+                    &mut similarity,
+                    &mut measured,
                 );
+                trace.pairs += 1;
+                self.trace_pair(trace.pairs, &measured, &outcome, similarity);
                 if outcome.verdict == Verdict::Match || outcome.verdict == Verdict::Refused {
-                    return outcome;
+                    return detail(outcome, similarity);
                 }
                 last_outcome = outcome;
+                last_similarity = similarity;
                 // NoMatch or Unavailable — try more frames.
                 last_on_frame = None;
                 last_off_frame = None;
             }
         }
 
-        last_outcome
+        // No pair was ever compared and the capture failed: that is a camera
+        // that delivered nothing, not a face that did not match. Saying
+        // "no match" here counted a dead camera towards its owner's lockout
+        // (issue #68; spec §8.3 lists it as unavailable).
+        if trace.pairs == 0 && trace.capture_errors > 0 {
+            return detail(VerifyOutcome::unavailable("capture failed"), None);
+        }
+
+        detail(last_outcome, last_similarity)
     }
 
     /// Run the full pipeline on a single On/Off frame pair, optionally with
     /// cross-sensor fusion (spec §6.5). When `fusion` + `extrinsics` + `rgb`
     /// are all present, [`apply_fusion`] may veto an IR match that the RGB
     /// sensor contradicts (split-spoof detection).
+    ///
+    /// `similarity` is set once matching has run for this pair, whatever the
+    /// verdict then is. It is an out-parameter so that no `return` below had
+    /// to change: a non-match must keep leaving here with a score of zero,
+    /// because that outcome is what the PAM reply is built from. `measured`
+    /// is filled the same way, for the journal alone ([`PairTrace`]).
+    #[allow(clippy::too_many_arguments)]
     fn verify_pair(
         &mut self,
         on: &Frame,
@@ -433,9 +625,14 @@ impl VerifyEngine {
         znorm_mean: &Option<f32>,
         znorm_std: &Option<f32>,
         fusion: Option<FusionContext<'_>>,
+        similarity: &mut Option<f32>,
+        measured: &mut PairTrace,
     ) -> VerifyOutcome {
         let w = on.width;
         let h = on.height;
+        let on_mean = mean_u8(&on.data);
+        measured.on_mean = Some(on_mean);
+        measured.off_mean = Some(mean_u8(&off.data));
 
         // 1. Strobe differential.
         let d = match strobe_difference(&on.data, &off.data, w, h) {
@@ -449,8 +646,13 @@ impl VerifyEngine {
             Err(_) => return VerifyOutcome::unavailable("inference failed"),
         };
 
-        let on_mean = mean_u8(&on.data);
         let face_bbox = detection_bbox(&result.detection.box_, w, h);
+        measured.detection = Some(result.detection.box_.score);
+        measured.face_px = Some((face_bbox.2, face_bbox.3));
+        measured.face_share = Some(
+            (f64::from(face_bbox.2) * f64::from(face_bbox.3)
+                / (f64::from(w) * f64::from(h)).max(1.0)) as f32,
+        );
         // Anchor the radial gate on the detector's nose landmark. It was
         // already computed here and thrown away; the gate fell back to the
         // positive-energy centroid, which on a real face sits in the
@@ -461,6 +663,7 @@ impl VerifyEngine {
             Ok(p) => p,
             Err(_) => return VerifyOutcome::unavailable("pad failed"),
         };
+        measured.pad = Some(pad.clone());
         if !pad.live {
             let reason = if !pad.energy.pass {
                 format!("pad veto: energy ({:.3})", pad.energy.raw)
@@ -480,6 +683,7 @@ impl VerifyEngine {
                     Ok(r) => r,
                     Err(_) => return VerifyOutcome::unavailable("learned pad failed"),
                 };
+                measured.learned = Some(learned);
                 let analytic_result = AnalyticResult {
                     live: pad.live,
                     energy_score: pad.energy.score,
@@ -514,6 +718,7 @@ impl VerifyEngine {
         // 5. Apply z-norm (spec §6.6 Tier 3). Absent params (no lawful
         //    cohort calibrated) → passthrough → global default threshold.
         let normalized = normalize_score_scalar(best_score, *znorm_mean, *znorm_std);
+        *similarity = Some(normalized);
 
         // 6. Threshold.
         let ir_outcome = if normalized >= self.match_threshold {
@@ -542,6 +747,82 @@ impl VerifyEngine {
             Some(ctx.extrinsics),
         )
     }
+
+    /// One line in the journal for a frame pair that has been decided. See
+    /// [`PairTrace`] for what it says and the module docs for who may read
+    /// it.
+    fn trace_pair(
+        &self,
+        pair: usize,
+        measured: &PairTrace,
+        outcome: &VerifyOutcome,
+        similarity: Option<f32>,
+    ) {
+        let gates = measured.pad.as_ref();
+        let raw = |gate: Option<&GateResult>| Num(gate.map(|g| g.raw));
+        let (energy, gradient, specular, radial) = (
+            gates.map(|p| &p.energy),
+            gates.map(|p| &p.gradient),
+            gates.map(|p| &p.specular),
+            gates.map(|p| &p.radial),
+        );
+        let face_px = match measured.face_px {
+            Some((w, h)) => format!("{w}x{h}"),
+            None => "-".into(),
+        };
+        let learned = match measured.learned {
+            Some(result) => format!("{:?}", result.verdict),
+            None => "-".into(),
+        };
+        tracing::debug!(
+            target: TRACE_TARGET,
+            pair,
+            verdict = ?outcome.verdict,
+            reason = outcome.reason.as_deref().unwrap_or(""),
+            similarity = %Num(similarity),
+            threshold = %Num(Some(self.match_threshold)),
+            detection = %Num(measured.detection),
+            face_share = %Num(measured.face_share),
+            face_px = %face_px,
+            on_mean = %Num(measured.on_mean),
+            off_mean = %Num(measured.off_mean),
+            energy = %raw(energy),
+            energy_min = %Num(Some(self.pad_config.min_energy_ratio)),
+            energy_gate = gate_state(energy),
+            gradient = %raw(gradient),
+            gradient_min = %Num(Some(self.pad_config.min_gradient_score)),
+            gradient_gate = gate_state(gradient),
+            specular = %raw(specular),
+            specular_min = %Num(Some(self.pad_config.min_specular_compactness)),
+            specular_gate = gate_state(specular),
+            radial = %raw(radial),
+            radial_max = %Num(Some(self.pad_config.max_radial_deviation)),
+            radial_gate = gate_state(radial),
+            learned_live = %Num(measured.learned.map(|l| l.live_probability)),
+            learned_live_min = %Num(Some(self.veto_policy.live_min)),
+            learned_spoof_max = %Num(Some(self.veto_policy.spoof_max)),
+            learned = %learned,
+            "verify pair decided"
+        );
+    }
+}
+
+/// One line in the journal for an attempt that is over. See [`AttemptTrace`].
+fn trace_attempt(target_uid: u32, detail: &VerifyDetail, went: &AttemptTrace, took: Duration) {
+    tracing::debug!(
+        target: TRACE_TARGET,
+        target_uid,
+        verdict = ?detail.outcome.verdict,
+        reason = detail.outcome.reason.as_deref().unwrap_or(""),
+        similarity = %Num(detail.similarity),
+        threshold = %Num(Some(detail.threshold)),
+        frames = went.frames,
+        pairs = went.pairs,
+        capture_errors = went.capture_errors,
+        templates = went.templates,
+        elapsed_ms = took.as_millis() as u64,
+        "verify attempt decided"
+    );
 }
 
 fn illuminated_first<'a>(first: &'a Frame, second: &'a Frame) -> (&'a Frame, &'a Frame) {
@@ -552,12 +833,32 @@ fn illuminated_first<'a>(first: &'a Frame, second: &'a Frame) -> (&'a Frame, &'a
     }
 }
 
+/// The detector's face box as whole pixels inside a `w` by `h` frame,
+/// `(x, y, width, height)`: the region the liveness gates measure.
+///
+/// The box is clipped, as `namtor_recog::quality` clips it: what lies outside
+/// the frame is cut off. Moving the origin to the edge and keeping the size
+/// made a box at x = −40, 200 wide, into `[0, 200)` where the face ends at
+/// 160 (issue #58).
+///
+/// A box with nothing of it in the frame, or one that is not a number, comes
+/// out one pixel large on that axis: no gate passes on that, which is the
+/// answer to a face that is not in the picture.
 fn detection_bbox(box_: &namtor_recog::detect::FaceBox, w: u32, h: u32) -> (u32, u32, u32, u32) {
-    let x = box_.x.max(0.0).min(w.saturating_sub(1) as f32) as u32;
-    let y = box_.y.max(0.0).min(h.saturating_sub(1) as f32) as u32;
-    let width = box_.w.max(1.0).min(w.saturating_sub(x) as f32) as u32;
-    let height = box_.h.max(1.0).min(h.saturating_sub(y) as f32) as u32;
+    let (x, width) = clip_span(box_.x, box_.w, w);
+    let (y, height) = clip_span(box_.y, box_.h, h);
     (x, y, width, height)
+}
+
+/// One axis of [`detection_bbox`]: where `[start, start + len)` begins inside
+/// `0..limit` and how many whole pixels of it are inside, at least one.
+fn clip_span(start: f32, len: f32, limit: u32) -> (u32, u32) {
+    let end = limit as f32;
+    // `as u32` takes what is not a number to 0.
+    let lo = start.floor().clamp(0.0, end) as u32;
+    let hi = (start + len).ceil().clamp(0.0, end) as u32;
+    let lo = lo.min(limit.saturating_sub(1));
+    (lo, hi.saturating_sub(lo).max(1))
 }
 
 /// Errors that prevent the verify engine from starting (infrastructure).
@@ -677,6 +978,53 @@ mod tests {
         let bbox = detection_bbox(&box_, 640, 360);
 
         assert_eq!(bbox, (0, 300, 640, 60));
+    }
+
+    /// Issue #58: a box that begins left of or above the frame had its
+    /// origin moved to the edge and kept its full size, so the region the
+    /// liveness gates measured reached past the face on the other side by as
+    /// much as the box was out. Boxes decoded as the detector means them
+    /// overhang the frame whenever a face is near its edge.
+    #[test]
+    fn a_box_that_begins_outside_the_frame_is_cut_off_not_moved() {
+        let box_ = namtor_recog::detect::FaceBox {
+            x: -40.0,
+            y: -25.0,
+            w: 200.0,
+            h: 100.0,
+            score: 0.9,
+        };
+        assert_eq!(detection_bbox(&box_, 640, 360), (0, 0, 160, 75));
+    }
+
+    /// A box with nothing of it in the picture, or one that is not a number,
+    /// leaves one pixel: too little for any gate to pass, and the right
+    /// answer to a face that is not there.
+    #[test]
+    fn a_box_with_no_part_in_the_frame_leaves_one_pixel() {
+        let box_at = |x: f32, y: f32, w: f32, h: f32| namtor_recog::detect::FaceBox {
+            x,
+            y,
+            w,
+            h,
+            score: 0.9,
+        };
+        assert_eq!(
+            detection_bbox(&box_at(700.0, 10.0, 50.0, 50.0), 640, 360),
+            (639, 10, 1, 50)
+        );
+        assert_eq!(
+            detection_bbox(&box_at(-300.0, 10.0, 100.0, 50.0), 640, 360),
+            (0, 10, 1, 50)
+        );
+        assert_eq!(
+            detection_bbox(&box_at(10.0, 400.0, 50.0, 50.0), 640, 360),
+            (10, 359, 50, 1)
+        );
+        assert_eq!(
+            detection_bbox(&box_at(f32::NAN, f32::NAN, f32::NAN, f32::NAN), 640, 360),
+            (0, 0, 1, 1)
+        );
     }
 
     #[test]
@@ -1418,5 +1766,459 @@ mod failure_injection_matrix {
             failure_of(&VerifyOutcome::unavailable("something new and unmapped")),
             None
         );
+    }
+}
+
+/// The journal trace of a verification (issue #49), run through the whole
+/// engine with a detector that sees what it is told to.
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+    use crate::log_capture::{logged, Logged};
+    use namtor_capture::frame::PixFmt;
+    use namtor_capture::source::{CaptureError, SourceCaps, Spectrum};
+    use namtor_recog::{Detection, Embedding, FaceBox, Landmarks, PipelineResult};
+    use namtor_store::{EnrollmentMeta, Template, TemplateRecord};
+    use std::collections::VecDeque;
+    use std::time::Duration;
+
+    const UID: u32 = 4242;
+    const W: u32 = 160;
+    const H: u32 = 120;
+
+    /// A detector and embedder that finds the same face, or none, in every
+    /// frame.
+    struct Sees(Option<Detection>);
+
+    impl FramePipeline for Sees {
+        fn process_frame(
+            &mut self,
+            _frame: &[u8],
+            _w: u32,
+            _h: u32,
+        ) -> Result<Option<PipelineResult>, WorkerError> {
+            Ok(self.0.clone().map(|detection| PipelineResult {
+                detection,
+                embedding: Embedding { vector: probe() },
+            }))
+        }
+    }
+
+    /// What the stub embeds every face as.
+    fn probe() -> Vec<f32> {
+        let mut vector = vec![0.0; 128];
+        vector[0] = 1.0;
+        vector
+    }
+
+    /// Somebody else's template: at a right angle to [`probe`].
+    fn a_stranger() -> Vec<f32> {
+        let mut vector = vec![0.0; 128];
+        vector[1] = 1.0;
+        vector
+    }
+
+    /// A face box of 80 by 80 in the 160 by 120 frame, a third of its area,
+    /// with the nose in the middle of it.
+    fn a_face() -> Detection {
+        Detection {
+            box_: FaceBox {
+                x: 40.0,
+                y: 20.0,
+                w: 80.0,
+                h: 80.0,
+                score: 0.9,
+            },
+            landmarks: Landmarks {
+                right_eye: (65.0, 45.0),
+                left_eye: (95.0, 45.0),
+                nose: (80.0, 60.0),
+                right_mouth: (68.0, 78.0),
+                left_mouth: (92.0, 78.0),
+            },
+        }
+    }
+
+    /// The lit half of a strobe pair as a near emitter lights a face:
+    /// brightest at the nose and falling off smoothly around it.
+    fn lit() -> Vec<u8> {
+        let mut data = Vec::with_capacity((W * H) as usize);
+        for y in 0..H {
+            for x in 0..W {
+                let r = (x as f32 - 80.0).hypot(y as f32 - 60.0);
+                data.push((30.0 + 200.0 / (1.0 + (r / 25.0).powi(2))) as u8);
+            }
+        }
+        data
+    }
+
+    fn frame(data: Vec<u8>, emitter: EmitterState) -> Frame {
+        Frame {
+            data,
+            format: PixFmt::Grey8,
+            width: W,
+            height: H,
+            ts_mono: Duration::ZERO,
+            sof: None,
+            emitter,
+            quality: None,
+        }
+    }
+
+    /// One strobe pair: the lit frame and `unlit`.
+    fn pair(unlit: Vec<u8>) -> Vec<Frame> {
+        vec![
+            frame(lit(), EmitterState::On),
+            frame(unlit, EmitterState::Off),
+        ]
+    }
+
+    fn dark() -> Vec<u8> {
+        vec![0; (W * H) as usize]
+    }
+
+    struct Frames(VecDeque<Frame>);
+
+    impl CaptureSource for Frames {
+        fn caps(&self) -> SourceCaps {
+            SourceCaps {
+                spectrum: Spectrum::Ir,
+                format: PixFmt::Grey8,
+                width: W,
+                height: H,
+                fps: 30,
+                has_metadata: false,
+            }
+        }
+        fn start(&mut self) -> Result<(), CaptureError> {
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+            Ok(self.0.pop_front())
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// A source whose pulls fail: the first `failing` of them, or all.
+    struct Failing {
+        frames: VecDeque<Frame>,
+        failing: usize,
+        pulls: usize,
+    }
+
+    impl Failing {
+        fn always() -> Self {
+            Self::for_the_first(usize::MAX, Vec::new())
+        }
+        fn for_the_first(failing: usize, frames: Vec<Frame>) -> Self {
+            Self {
+                frames: frames.into(),
+                failing,
+                pulls: 0,
+            }
+        }
+    }
+
+    impl CaptureSource for Failing {
+        fn caps(&self) -> SourceCaps {
+            Frames(VecDeque::new()).caps()
+        }
+        fn start(&mut self) -> Result<(), CaptureError> {
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+            self.pulls += 1;
+            if self.pulls <= self.failing {
+                return Err(CaptureError::NotStarted);
+            }
+            // After the frames it has, this source fails again: a camera
+            // that went away mid-attempt.
+            self.frames
+                .pop_front()
+                .map(Some)
+                .ok_or(CaptureError::NotStarted)
+        }
+        fn stop(&mut self) {}
+    }
+
+    fn attempt(engine: &mut VerifyEngine, source: &mut Failing) -> VerifyOutcome {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        engine.verify_detailed(source, UID, deadline).outcome
+    }
+
+    /// Issue #68. A camera that delivers nothing — unplugged, its stream
+    /// dead, its emitter guard gone — is not a face that failed to match. It
+    /// used to end as `NoMatch("timeout")` after sixty failed pulls, and the
+    /// dispatcher counts a non-match towards the lockout: a broken camera
+    /// locked its owner out of face login.
+    #[test]
+    fn a_capture_that_fails_every_pull_is_unavailable_not_a_non_match() {
+        let (mut engine, _dir) = engine(Some(a_face()), probe());
+        let mut source = Failing::always();
+
+        let outcome = attempt(&mut engine, &mut source);
+
+        assert_eq!(outcome.verdict, Verdict::Unavailable, "{outcome:?}");
+        assert!(
+            source.pulls <= MAX_CONSECUTIVE_CAPTURE_ERRORS,
+            "a dead capture must be given up on, not pulled {} times",
+            source.pulls
+        );
+    }
+
+    /// One transient error must not end an attempt that would have matched.
+    #[test]
+    fn a_few_failed_pulls_do_not_end_an_attempt_that_then_matches() {
+        let (mut engine, _dir) = engine(Some(a_face()), probe());
+        let mut source = Failing::for_the_first(3, pair(dark()));
+
+        assert_eq!(attempt(&mut engine, &mut source).verdict, Verdict::Match);
+    }
+
+    /// A pair that was compared and did not match stays a non-match when the
+    /// camera goes away afterwards: there was a face, and it was not the
+    /// enrolled one.
+    #[test]
+    fn a_capture_that_dies_after_a_decided_pair_keeps_that_pairs_verdict() {
+        let (mut engine, _dir) = engine(Some(a_face()), a_stranger());
+        let mut source = Failing::for_the_first(0, pair(dark()));
+
+        assert_eq!(attempt(&mut engine, &mut source).verdict, Verdict::NoMatch);
+    }
+
+    /// An engine whose detector sees `sees` and whose store holds `enrolled`
+    /// as [`UID`]'s one template.
+    fn engine(sees: Option<Detection>, enrolled: Vec<f32>) -> (VerifyEngine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("a temporary store");
+        let key_path = dir.path().join("key");
+        let mut selector = namtor_store::crypto::BackendSelector::file()
+            .with_root_secret_path(dir.path().join("root_secret"));
+        let store = TemplateStore::open_with_selector(dir.path(), &key_path, &mut selector)
+            .expect("open the temporary store");
+        store
+            .store(&TemplateRecord {
+                meta: EnrollmentMeta {
+                    uid: UID,
+                    username: "trace-test".into(),
+                    model_id: "sface_2021dec".into(),
+                    model_quant: namtor_proto::worker::Quant::Fp32,
+                    created_at_us: 0,
+                    num_templates: 1,
+                    znorm_mean: None,
+                    znorm_std: None,
+                    extrinsics: None,
+                },
+                templates: vec![Template {
+                    vector: enrolled,
+                    quality: 1.0,
+                    is_anchor: true,
+                }],
+            })
+            .expect("store the template");
+        (VerifyEngine::from_parts(Box::new(Sees(sees)), store), dir)
+    }
+
+    /// One verification of `frames`, and everything it logged.
+    fn verify(engine: &mut VerifyEngine, frames: Vec<Frame>) -> (VerifyDetail, Vec<Logged>) {
+        let mut source = Frames(frames.into());
+        let mut detail = None;
+        let events = logged(|| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            detail = Some(engine.verify_detailed(&mut source, UID, deadline));
+        });
+        (detail.expect("a verification"), events)
+    }
+
+    fn lines<'a>(events: &'a [Logged], message: &str) -> Vec<&'a Logged> {
+        events.iter().filter(|e| e.message == message).collect()
+    }
+
+    /// Every line is for the journal at debug, under the target that can be
+    /// switched on by itself, and nothing is said any louder than that.
+    fn assert_debug_only(events: &[Logged]) {
+        for e in events {
+            assert_eq!(e.level, tracing::Level::DEBUG, "{e:?}");
+            assert_eq!(e.target, "namtor_daemon::verify", "{e:?}");
+        }
+    }
+
+    /// Issue #49: the liveness checks are to be validated again on the
+    /// camera, and the verification logged nothing to read afterwards. A
+    /// pair that is decided now leaves one line with what was measured and
+    /// what it was held against, and the attempt leaves one.
+    #[test]
+    fn a_match_leaves_a_line_for_the_pair_and_one_for_the_attempt() {
+        let (mut engine, _dir) = engine(Some(a_face()), probe());
+
+        let (detail, events) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(detail.outcome.verdict, Verdict::Match);
+        assert_debug_only(&events);
+
+        let pairs = lines(&events, "verify pair decided");
+        assert_eq!(pairs.len(), 1, "{events:?}");
+        let line = pairs[0];
+        assert_eq!(line.field("pair"), Some("1"));
+        assert_eq!(line.field("verdict"), Some("Match"));
+        assert_eq!(line.field("similarity"), Some("1.000"));
+        assert_eq!(line.field("threshold"), Some("0.450"));
+        assert_eq!(
+            line.field("face_share"),
+            Some("0.333"),
+            "80 x 80 of 160 x 120"
+        );
+        assert_eq!(line.field("face_px"), Some("80x80"));
+        assert_eq!(line.field("detection"), Some("0.900"));
+        // Each gate: what it measured, what it was held against, how it went.
+        let cfg = PadConfig::default();
+        for (gate, limit_name, limit) in [
+            ("energy", "energy_min", cfg.min_energy_ratio),
+            ("gradient", "gradient_min", cfg.min_gradient_score),
+            ("specular", "specular_min", cfg.min_specular_compactness),
+            ("radial", "radial_max", cfg.max_radial_deviation),
+        ] {
+            let value = line
+                .field(gate)
+                .unwrap_or_else(|| panic!("{gate}: {line:?}"));
+            assert!(value.parse::<f32>().is_ok(), "{gate} = {value}");
+            assert_eq!(
+                line.field(limit_name),
+                Some(format!("{limit:.3}").as_str()),
+                "{line:?}"
+            );
+            assert_eq!(
+                line.field(&format!("{gate}_gate")),
+                Some("pass"),
+                "{line:?}"
+            );
+        }
+        assert_eq!(
+            line.field("energy"),
+            Some("1.000"),
+            "the unlit half is black"
+        );
+
+        let attempts = lines(&events, "verify attempt decided");
+        assert_eq!(attempts.len(), 1, "{events:?}");
+        let line = attempts[0];
+        assert_eq!(line.field("target_uid"), Some("4242"));
+        assert_eq!(line.field("verdict"), Some("Match"));
+        assert_eq!(line.field("similarity"), Some("1.000"));
+        assert_eq!(line.field("threshold"), Some("0.450"));
+        assert_eq!(line.field("frames"), Some("2"));
+        assert_eq!(line.field("pairs"), Some("1"));
+        assert_eq!(line.field("capture_errors"), Some("0"));
+    }
+
+    /// A liveness veto: the line names the gate, its value and its limit.
+    /// None of it is in the outcome's outward face, which is as it was.
+    #[test]
+    fn a_liveness_veto_is_traced_with_the_gate_that_refused() {
+        let (mut engine, _dir) = engine(Some(a_face()), probe());
+
+        // Both halves alike: no strobe differential, as from a screen.
+        let (detail, events) = verify(&mut engine, pair(lit()));
+
+        assert_eq!(detail.outcome.verdict, Verdict::NoMatch);
+        assert_eq!(detail.similarity, None);
+        assert_eq!(
+            external_reason(&detail.outcome),
+            None,
+            "a veto still leaves the daemon as a bare non-match"
+        );
+        assert_debug_only(&events);
+
+        let pairs = lines(&events, "verify pair decided");
+        assert_eq!(pairs.len(), 1, "{events:?}");
+        let line = pairs[0];
+        assert_eq!(line.field("verdict"), Some("NoMatch"));
+        assert!(
+            line.fields.contains("reason=pad veto: energy (0.000)"),
+            "{line:?}"
+        );
+        assert_eq!(line.field("energy"), Some("0.000"));
+        assert_eq!(line.field("energy_min"), Some("0.040"));
+        assert_eq!(line.field("energy_gate"), Some("fail"));
+        assert_eq!(line.field("similarity"), Some("-"), "matching did not run");
+        assert_eq!(line.field("face_share"), Some("0.333"));
+
+        let attempts = lines(&events, "verify attempt decided");
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].field("verdict"), Some("NoMatch"));
+        assert!(
+            attempts[0]
+                .fields
+                .contains("reason=pad veto: energy (0.000)"),
+            "{:?}",
+            attempts[0]
+        );
+    }
+
+    /// A live face that is not the enrolled one: the similarity it reached
+    /// is in the line, and the outcome still carries a score of zero.
+    #[test]
+    fn a_face_that_is_not_similar_enough_is_traced_with_its_similarity() {
+        let (mut engine, _dir) = engine(Some(a_face()), a_stranger());
+
+        let (detail, events) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(detail.outcome.verdict, Verdict::NoMatch);
+        assert_eq!(detail.outcome.score, 0.0);
+        assert_debug_only(&events);
+        let pairs = lines(&events, "verify pair decided");
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].field("similarity"), Some("0.000"));
+        assert_eq!(pairs[0].field("threshold"), Some("0.450"));
+        assert!(pairs[0].fields.contains("reason=below threshold"));
+        assert_eq!(pairs[0].field("radial_gate"), Some("pass"));
+    }
+
+    /// Nobody in the picture: every pair says so, with nothing measured on a
+    /// face there was none of, and the attempt counts what it went through.
+    #[test]
+    fn pairs_without_a_face_are_traced_too() {
+        let (mut engine, _dir) = engine(None, probe());
+        let mut frames = pair(dark());
+        frames.extend(pair(dark()));
+
+        let (detail, events) = verify(&mut engine, frames);
+
+        assert_eq!(detail.outcome.verdict, Verdict::NoMatch);
+        assert_debug_only(&events);
+        let pairs = lines(&events, "verify pair decided");
+        assert_eq!(pairs.len(), 2, "{events:?}");
+        for (n, line) in pairs.iter().enumerate() {
+            assert_eq!(line.field("pair"), Some((n + 1).to_string().as_str()));
+            assert!(line.fields.contains("reason=no face"), "{line:?}");
+            for absent in ["face_share", "detection", "energy", "radial", "similarity"] {
+                assert_eq!(line.field(absent), Some("-"), "{absent}: {line:?}");
+            }
+            assert_eq!(line.field("energy_gate"), Some("-"));
+        }
+        let attempts = lines(&events, "verify attempt decided");
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].field("frames"), Some("4"));
+        assert_eq!(attempts[0].field("pairs"), Some("2"));
+        assert!(attempts[0].fields.contains("reason=no face"));
+    }
+
+    /// An attempt that ends before a frame is pulled is an attempt too.
+    #[test]
+    fn an_attempt_for_somebody_not_enrolled_leaves_its_line() {
+        let (mut engine, _dir) = engine(Some(a_face()), probe());
+        let mut source = Frames(pair(dark()).into());
+        let mut outcome = None;
+        let events = logged(|| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            outcome = Some(engine.verify(&mut source, UID + 1, deadline));
+        });
+
+        assert_eq!(outcome.expect("an outcome").verdict, Verdict::NoMatch);
+        assert_debug_only(&events);
+        assert!(lines(&events, "verify pair decided").is_empty());
+        let attempts = lines(&events, "verify attempt decided");
+        assert_eq!(attempts.len(), 1, "{events:?}");
+        assert!(attempts[0].fields.contains("reason=no enrollment"));
+        assert_eq!(attempts[0].field("frames"), Some("0"));
     }
 }

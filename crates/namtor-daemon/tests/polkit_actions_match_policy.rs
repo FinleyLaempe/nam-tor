@@ -1,30 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! The polkit action ids the daemon asks about must be the ones the package
-//! installs.
+//! The polkit action the daemon asks about must be the one the package
+//! installs, and the daemon must be allowed to ask.
 //!
-//! `SystemPolkit::check` passes an action id to `CheckAuthorization`. polkit
+//! `SystemPolkit::unlock` passes an action id to `CheckAuthorization`. polkit
 //! does not distinguish "this action is declared and you are not allowed" from
 //! "there is no such action" — both come back unauthorised, and the daemon
 //! fails closed. So a typo in either the Rust constant or the policy file
-//! turns a privileged operation into a permanent "Authentication denied" with
-//! no prompt, and every test still passes: the polkit tests all use
-//! `SystemPolkit::for_testing()`, which never reaches the bus.
+//! turns the unlock into a permanent refusal with no prompt, and every other
+//! test still passes: none of them reads the policy file.
 //!
-//! This pins both directions.
+//! The second half is issue #43. The daemon runs as the system user `namtor`
+//! and asks about a caller who is somebody else. polkit answers that only for
+//! root or for an action's owner, so an action without the owner annotation
+//! is one the daemon may not ask about at all — every unlock was refused
+//! with "Only trusted callers … can use CheckAuthorization()" before any
+//! rule was looked at.
 
 use std::path::PathBuf;
 
 use namtor_daemon::dbus::action;
-
-/// Actions the policy declares that no Rust constant names, each with the
-/// reason it is still there. An entry here is a claim that the action is
-/// deliberately unused by this codebase — not that it is unused by anything.
-const DECLARED_BUT_UNUSED: &[(&str, &str)] = &[(
-    "org.namtor.restart-daemon",
-    "declared so a desktop tool can restart the daemon under polkit; the \
-     Settings app shows the systemctl command instead of invoking it, so no \
-     Rust constant names it",
-)];
 
 fn policy() -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -32,79 +26,70 @@ fn policy() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
-fn declared_ids(xml: &str) -> Vec<String> {
+/// Each `<action id="…">` with the text of its element.
+fn actions(xml: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = xml;
     while let Some(at) = rest.find(r#"<action id=""#) {
         let after = &rest[at + r#"<action id=""#.len()..];
         let Some(close) = after.find('"') else { break };
-        out.push(after[..close].to_string());
-        rest = &after[close..];
+        let end = after.find("</action>").unwrap_or(after.len());
+        out.push((after[..close].to_string(), after[close..end].to_string()));
+        rest = &after[end..];
     }
     out
 }
 
-/// Every id the daemon can hand to polkit.
-const USED: &[&str] = &[
-    action::ENROLL_SELF,
-    action::ENROLL_OTHER,
-    action::DELETE,
-    action::CONFIGURE,
-    action::CONFIGURE_PAM,
-];
-
+/// One action, one rule: whoever may manage face authentication may manage
+/// all of it. A second action would be a second password prompt, or a
+/// privilege the daemon never asks about and an administrator cannot
+/// therefore grant or withhold.
 #[test]
-fn every_action_the_daemon_asks_about_is_declared() {
-    let declared = declared_ids(&policy());
-    assert!(
-        !declared.is_empty(),
-        "parsed no actions out of the policy file"
-    );
-    for id in USED {
+fn the_policy_declares_exactly_the_action_the_daemon_asks_about() {
+    let declared: Vec<String> = actions(&policy()).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(declared, [action::MANAGE]);
+}
+
+/// Issue #43: without this annotation polkit refuses to answer the daemon.
+#[test]
+fn the_daemons_user_owns_the_action() {
+    for (id, body) in actions(&policy()) {
         assert!(
-            declared.iter().any(|d| d == id),
-            "the daemon authorises against {id}, which the installed policy \
-             does not declare — polkit answers 'not authorised' and the user \
-             is denied with no prompt. Declared: {declared:?}"
+            body.contains(
+                r#"<annotate key="org.freedesktop.policykit.owner">unix-user:namtor</annotate>"#
+            ),
+            "{id} has no owner annotation for the daemon's user, so polkit \
+             will not let the daemon ask about it"
         );
     }
 }
 
+/// An administrator's password, asked every time: the daemon remembers the
+/// answer for the life of the caller's connection, so polkit must not also
+/// hand out a five-minute pass that outlives it.
 #[test]
-fn every_declared_action_is_used_or_accounted_for() {
-    for id in declared_ids(&policy()) {
-        let used = USED.contains(&id.as_str());
-        let excused = DECLARED_BUT_UNUSED.iter().any(|(a, _)| *a == id);
+fn managing_takes_an_administrator_and_is_not_kept_by_polkit() {
+    for (id, body) in actions(&policy()) {
         assert!(
-            used || excused,
-            "the policy declares {id}, which no Rust constant names. Either \
-             wire it up or add it to DECLARED_BUT_UNUSED with the reason."
+            body.contains("<allow_active>auth_admin</allow_active>"),
+            "{id}: an active local session must authenticate as an administrator"
         );
+        assert!(
+            body.contains("<allow_inactive>auth_admin</allow_inactive>"),
+            "{id}: so must an inactive one"
+        );
+        assert!(
+            body.contains("<allow_any>no</allow_any>"),
+            "{id}: a remote session is refused; it has sudo"
+        );
+        assert!(!body.contains("_keep"), "{id}: no polkit-side retention");
     }
 }
 
-/// An excuse for an action that has since been wired up is stale, and stale
-/// excuses are how the check above stops meaning anything.
-#[test]
-fn no_stale_excuses() {
-    for (id, _why) in DECLARED_BUT_UNUSED {
-        assert!(
-            !USED.contains(id),
-            "{id} is excused as unused but a Rust constant names it"
-        );
-        assert!(
-            declared_ids(&policy()).iter().any(|d| d == id),
-            "{id} is excused but the policy no longer declares it"
-        );
-    }
-}
-
-/// The ids are spelled in the reverse-DNS form polkit expects; a bare name
+/// The id is spelled in the reverse-DNS form polkit expects; a bare name
 /// would be accepted by the parser above and rejected by polkit.
 #[test]
-fn the_ids_are_namespaced() {
-    for id in USED {
-        assert!(id.starts_with("org.namtor."), "{id}");
-        assert!(!id.ends_with('.'), "{id}");
-    }
+fn the_id_is_namespaced() {
+    assert!(action::MANAGE.starts_with("org.namtor."));
+    assert!(!action::MANAGE.ends_with('.'));
 }

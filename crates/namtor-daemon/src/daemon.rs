@@ -70,10 +70,13 @@ impl<S: WorkerSupervisor, C: Clock> Daemon<S, C> {
 
     pub fn verify_start(&mut self, req: Requester) -> Result<(), DaemonError> {
         self.lifecycle.verify_start(req)?;
-        // Issue #30, fix 3: entering Verifying must not land in a duty-cycle
-        // off-window. The capture turns the emitter on if it is dark; if it
-        // is already on, the live on-budget is retained (never reset while
-        // illuminated). A source without emitter control is a no-op.
+        // Entering Verifying must not find the emitter dark (issue #30): the
+        // watchdog forces it off once nothing has asked for a frame for the
+        // idle limit, which the time between Prepare and Verify can exceed.
+        // The capture turns it on if it is dark. If it is on, nothing is
+        // written, and the call counts as a frame request (issue #46): the
+        // idle limit runs from here, not from the turn-on. A source without
+        // emitter control does nothing.
         if let Some(src) = self.capture.as_mut() {
             src.ensure_illuminated();
         }
@@ -286,7 +289,7 @@ mod tests {
 
     /// Issue #30, fix 3: entering Verifying must obtain an illuminated window
     /// deterministically — `verify_start` asks the capture, which turns the
-    /// emitter on if it is dark and keeps the live budget if it is already on.
+    /// emitter on if it is dark and leaves the control alone if it is on.
     #[test]
     fn verify_start_requests_an_illuminated_window() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -320,9 +323,9 @@ mod tests {
     }
 
     /// Review B1 (round 1): `prepare_for_auth` opens and arms the emitter,
-    /// and nothing pulls a frame until `verify_start`. The 2 s continuous-on
-    /// cap must be enforced with ZERO `next_frame` calls — the emitter goes
-    /// dark while the daemon just sits in `Warming` (no `Daemon::tick`).
+    /// and nothing pulls a frame until `verify_start`. The idle limit must
+    /// be enforced with ZERO `next_frame` calls — the emitter goes dark
+    /// while the daemon just sits in `Warming` (no `Daemon::tick`).
     #[test]
     fn warming_capture_is_capped_without_any_frame_pulls() {
         use crate::live_capture::emitter_test_support::{armed_test_source, FakeDev};
@@ -358,7 +361,7 @@ mod tests {
         assert_eq!(
             daemon.phase(),
             LcPhase::Warming,
-            "no tick was called: the cap held purely in the capture layer"
+            "no tick was called: the idle limit held purely in the capture layer"
         );
         assert_eq!(
             dev.current(),

@@ -308,6 +308,46 @@ pub const INTROSPECTION_XML_V3: &str =
 /// v3 D-Bus interface name.
 pub const INTERFACE_V3: &str = "org.namtor.Manager3";
 
+/// Interface for unlocking the manager, at the same object path (issue #43).
+/// It is separate from the versioned manager interfaces, whose contracts are
+/// frozen: one method, `Unlock()`, no arguments, no reply value. It answers
+/// with [`error::DENIED`] when somebody decided against the caller, with
+/// [`error_access::UNLOCK_UNAVAILABLE`] when nobody could be asked, and with
+/// [`error::STATE`] for a request that comes while another is waiting.
+pub const INTERFACE_ACCESS: &str = "org.namtor.Access1";
+
+/// D-Bus error names raised by `org.namtor.Access1` beside the ones in
+/// [`error`].
+pub mod error_access {
+    /// `org.namtor.Error.UnlockUnavailable` — nobody could be asked to
+    /// unlock: the caller's session has no authentication agent, polkit
+    /// cannot be reached or does not know the action, or the password dialog
+    /// was not answered in time. Not a refusal: for a user who was asked and
+    /// said no, and for a rule that says no, the answer is
+    /// [`DENIED`](super::error::DENIED).
+    pub const UNLOCK_UNAVAILABLE: &str = "org.namtor.Error.UnlockUnavailable";
+}
+
+/// Interface for the enrollment preview, at the same object path (issue #47).
+/// Separate from the versioned manager interfaces for the same reason as
+/// [`INTERFACE_ACCESS`], and because it is the one place image data crosses
+/// the bus: one method, `GetFrame(session: s) → (width: u, height: u,
+/// pixels: ay)`, answered to the connection that started `session` and to
+/// nobody else; `0, 0, []` while there is no frame. It has no signal and must
+/// not grow one: a signal is broadcast.
+pub const INTERFACE_PREVIEW: &str = "org.namtor.Preview1";
+
+/// Interface for the recognition test, at the same object path (issue #51).
+/// Separate from the versioned manager interfaces for the same reason as
+/// [`INTERFACE_ACCESS`], and because it is the one place a similarity leaves
+/// the daemon: one method, `Recognize(uid: u) → (verdict: s, similarity: u,
+/// accept_from: u, liveness: s)`, answered to a connection that has unlocked
+/// the manager, about its own uid. `verdict` is `match`, `no_match`,
+/// `no_face` or `no_profile`; the two numbers are whole percentages;
+/// `liveness` is `passed`, `failed` or `not_checked`. It has no signal and
+/// must not grow one, and nothing finer than this may be added to the reply.
+pub const INTERFACE_TEST: &str = "org.namtor.Test1";
+
 /// Method names on the v3 interface. The v3 enrollment surface preserves
 /// `StartEnrollment`, `CancelEnrollment`, and `CommitProfile` from v1 (same
 /// semantics, routed through the new worker internally) and adds
@@ -387,7 +427,11 @@ pub struct EnrollmentProgressV3 {
 /// Reply for the `PollProgress` method on `org.namtor.Manager3` (frozen wire
 /// `b(ssuuuuuys)`). Carries the latest progress snapshot for a live capturing
 /// session, or `has_progress = false` when no new worker events arrived since
-/// the last poll. No biometric material crosses this surface.
+/// the last poll. A session that is stopped always has something to report:
+/// its last numbers under the phase `stopped`. That is how a client learns
+/// that the daemon stopped a capture nobody was watching (issue #57), and
+/// `ResumeEnrollment` takes it up again. No biometric material crosses this
+/// surface.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct PollProgressReply {
     pub has_progress: bool,
@@ -700,6 +744,29 @@ mod tests {
                 "error name `{n}` is not under org.namtor.Error.*"
             );
         }
+    }
+
+    /// The name `Unlock` raises when nobody could be asked is one of ours,
+    /// and none of the names a client already has a meaning for: least of
+    /// all the one for a refusal.
+    #[test]
+    fn the_access_error_name_is_namespaced_and_new() {
+        let name = error_access::UNLOCK_UNAVAILABLE;
+        assert!(name.starts_with("org.namtor.Error."), "{name}");
+        let taken = [
+            error::DENIED,
+            error::CHALLENGE,
+            error::NOT_FOUND,
+            error::EXISTS,
+            error::SESSION_NOT_FOUND,
+            error::SESSION_BUSY,
+            error::STATE,
+            error::INCOMPATIBLE_VERSION,
+            error_v2::UNSUPPORTED,
+            error_v2::ROLLBACK,
+            error_v2::CONFLICT,
+        ];
+        assert!(!taken.contains(&name), "{name} already means something");
     }
 
     /// `extract_names` helper sanity: pulls names in document order.

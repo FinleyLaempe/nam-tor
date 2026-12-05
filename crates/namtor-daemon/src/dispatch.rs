@@ -12,6 +12,11 @@
 //! `NoMatch` advances the per-uid schedule and persists it; a `Match` resets
 //! it. `Unavailable`/`Refused` are infrastructure outcomes and do not move
 //! the schedule (a glitching camera must not lock a user out).
+//!
+//! The dispatcher also runs the settings app's recognition test (issue #51,
+//! [`RecognitionTester`]): the same engine and the same capture lifecycle,
+//! behind the same mutex, with none of the above. A test is not an
+//! authentication and never touches the backoff store.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -22,10 +27,13 @@ use namtor_proto::pam::{AuthBody, AuthPhase, AuthReply, Requester, StatusReply, 
 
 use crate::backoff::BackoffStore;
 use crate::daemon::Daemon;
-use crate::lifecycle::Clock;
+use crate::lifecycle::{Clock, LcPhase};
 use crate::listener::LifecycleDispatch;
+use crate::recognition_test::{
+    outcome_of, RecognitionOutcome, RecognitionTestError, RecognitionTester,
+};
 use crate::supervisor::WorkerSupervisor;
-use crate::verify::{external_reason, VerifyEngine, VerifyOutcome};
+use crate::verify::{external_reason, VerifyDetail, VerifyEngine, VerifyOutcome};
 use crate::DaemonError;
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +48,16 @@ pub trait VerifyRunner: Send {
         target_uid: u32,
         deadline: Instant,
     ) -> VerifyOutcome;
+
+    /// The same verification, keeping the similarity behind the outcome.
+    /// Only the recognition test asks for it (issue #51); a PAM request
+    /// never does.
+    fn run_verify_detailed(
+        &mut self,
+        capture: &mut dyn CaptureSource,
+        target_uid: u32,
+        deadline: Instant,
+    ) -> VerifyDetail;
 }
 
 impl VerifyRunner for VerifyEngine {
@@ -50,6 +68,15 @@ impl VerifyRunner for VerifyEngine {
         deadline: Instant,
     ) -> VerifyOutcome {
         self.verify(capture, target_uid, deadline)
+    }
+
+    fn run_verify_detailed(
+        &mut self,
+        capture: &mut dyn CaptureSource,
+        target_uid: u32,
+        deadline: Instant,
+    ) -> VerifyDetail {
+        self.verify_detailed(capture, target_uid, deadline)
     }
 }
 
@@ -165,7 +192,7 @@ impl<S: WorkerSupervisor + Send, C: Clock + Send, V: VerifyRunner> DaemonDispatc
         // `namtor emitter-off` takes after a SIGKILL. The capture stays open,
         // but an open capture in the dark is the safe half of the problem.
         tracing::warn!(
-            "an authentication still held the dispatcher at suspend; forcing the              emitter off directly"
+            "an authentication still held the dispatcher at suspend; forcing the emitter off directly"
         );
         force_emitter_off_from_record();
     }
@@ -423,6 +450,109 @@ impl<S: WorkerSupervisor + Send, C: Clock + Send, V: VerifyRunner> LifecycleDisp
         };
         state.daemon.snapshot()
     }
+
+    /// Close a warm stream that nobody verified on within the warm timeout
+    /// (spec §5.5.2, issue #64).
+    ///
+    /// Never waits for the lock. Whoever holds it is verifying or running a
+    /// recognition test, for seconds, and neither is a stream left warm: the
+    /// next tick looks again.
+    fn tick(&self) {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            // A poisoned lock still guards a capture that must be closed.
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let was_warming = state.daemon.phase() == LcPhase::Warming;
+        state.daemon.tick();
+        if was_warming && state.daemon.phase() == LcPhase::Cold {
+            tracing::info!("warm stream not verified on within the warm timeout; capture closed");
+        }
+    }
+}
+
+impl<S: WorkerSupervisor + Send, C: Clock + Send, V: VerifyRunner> RecognitionTester
+    for DaemonDispatcher<S, C, V>
+{
+    /// One verification for the settings app's recognition test (issue #51).
+    ///
+    /// The engine is the one `dispatch` verifies with and the camera is
+    /// opened by the same factory, through the same lifecycle steps, so the
+    /// result is what an authentication would have concluded just now. What
+    /// differs is what surrounds it: the backoff store is neither consulted
+    /// nor written, nothing is granted, and the capture is closed as soon as
+    /// the engine returns.
+    fn test_recognition(
+        &self,
+        target_uid: u32,
+    ) -> Result<RecognitionOutcome, RecognitionTestError> {
+        // Never wait for the lock. `dispatch` holds it across a verify, so
+        // one that is taken means an authentication is using the camera.
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(RecognitionTestError::CameraBusy)
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(RecognitionTestError::Failed),
+        };
+        // Between a PAM Prepare and its Release the capture belongs to that
+        // authentication, lock held or not.
+        if state.daemon.phase() != LcPhase::Cold || state.daemon.capture_open() {
+            return Err(RecognitionTestError::CameraBusy);
+        }
+
+        let DispatchState { daemon, verify, .. } = &mut *state;
+        let req = Requester {
+            uid: target_uid,
+            label: "recognition-test".into(),
+        };
+        // From here on the capture is closed however this function is left.
+        let session = TestCapture { daemon };
+        session
+            .daemon
+            .prepare_for_auth(req.clone())
+            .map_err(|e| match e {
+                DaemonError::CameraBusy(_) => RecognitionTestError::CameraBusy,
+                DaemonError::Capture(_) | DaemonError::State(_) => RecognitionTestError::NoCamera,
+                _ => RecognitionTestError::Failed,
+            })?;
+        session
+            .daemon
+            .verify_start(req)
+            .map_err(|_| RecognitionTestError::Failed)?;
+
+        let deadline = Instant::now() + VERIFY_TIMEOUT;
+        let detail = match session.daemon.capture_mut() {
+            Some(capture) => verify.run_verify_detailed(capture.as_mut(), target_uid, deadline),
+            None => return Err(RecognitionTestError::NoCamera),
+        };
+        drop(session);
+
+        tracing::debug!(
+            target: "namtor::journal",
+            target_uid,
+            verdict = ?detail.outcome.verdict,
+            internal_reason = detail.outcome.reason.as_deref().unwrap_or(""),
+            "recognition test outcome"
+        );
+        outcome_of(&detail)
+    }
+}
+
+/// The capture a recognition test opened. Dropping it stops the capture and
+/// returns the lifecycle to cold, so the emitter is dark again on every way
+/// out of the test, an early return and an unwinding engine included.
+struct TestCapture<'a, S: WorkerSupervisor, C: Clock> {
+    daemon: &'a mut Daemon<S, C>,
+}
+
+impl<S: WorkerSupervisor, C: Clock> Drop for TestCapture<'_, S, C> {
+    fn drop(&mut self) {
+        if let Err(e) = self.daemon.release() {
+            tracing::warn!(error = %e, "release after a recognition test failed");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -470,10 +600,24 @@ mod tests {
         fn stop(&mut self) {}
     }
 
+    /// What a [`MockRunner`] was asked to do, readable after the runner has
+    /// moved into the dispatcher.
+    #[derive(Default)]
+    struct RunnerCalls {
+        plain: std::sync::atomic::AtomicUsize,
+        detailed: std::sync::atomic::AtomicUsize,
+        /// The deadline the last detailed call was given.
+        detailed_deadline: Mutex<Option<Instant>>,
+    }
+
     /// Returns a canned outcome on every call, so the dispatcher's backoff
     /// wiring can be exercised without a real ONNX pipeline.
     struct MockRunner {
         outcome: VerifyOutcome,
+        /// What the detailed path reports beside the outcome.
+        similarity: Option<f32>,
+        threshold: f32,
+        calls: std::sync::Arc<RunnerCalls>,
     }
     impl VerifyRunner for MockRunner {
         fn run_verify(
@@ -482,7 +626,27 @@ mod tests {
             _target_uid: u32,
             _deadline: Instant,
         ) -> VerifyOutcome {
+            self.calls
+                .plain
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.outcome.clone()
+        }
+
+        fn run_verify_detailed(
+            &mut self,
+            _capture: &mut dyn CaptureSource,
+            _target_uid: u32,
+            deadline: Instant,
+        ) -> VerifyDetail {
+            self.calls
+                .detailed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.calls.detailed_deadline.lock().expect("calls") = Some(deadline);
+            VerifyDetail {
+                outcome: self.outcome.clone(),
+                similarity: self.similarity,
+                threshold: self.threshold,
+            }
         }
     }
 
@@ -499,8 +663,17 @@ mod tests {
     }
 
     fn verifier(outcome: VerifyOutcome) -> MockRunner {
-        MockRunner { outcome }
+        MockRunner {
+            outcome,
+            similarity: None,
+            threshold: TEST_THRESHOLD,
+            calls: std::sync::Arc::default(),
+        }
     }
+
+    /// The match threshold the mock engine reports (the one in issue #51's
+    /// examples).
+    const TEST_THRESHOLD: f32 = 0.36;
 
     fn body(uid: u32, phase: AuthPhase) -> AuthBody {
         AuthBody {
@@ -1166,5 +1339,725 @@ mod tests {
         let st = disp.state.lock().unwrap();
         assert!(!st.daemon.capture_open());
         assert_eq!(st.daemon.phase(), LcPhase::Cold);
+    }
+    // --- recognition test (issue #51) -----------------------------------------
+
+    use crate::recognition_test::{TestLiveness, TestVerdict};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// What happened to the captures a factory handed out.
+    #[derive(Default)]
+    struct CaptureLog {
+        opened: AtomicUsize,
+        illuminated: AtomicUsize,
+        stopped: AtomicUsize,
+        dropped: AtomicUsize,
+    }
+
+    impl CaptureLog {
+        fn count(counter: &AtomicUsize) -> usize {
+            counter.load(Ordering::SeqCst)
+        }
+    }
+
+    struct LoggedSource(Arc<CaptureLog>);
+
+    impl CaptureSource for LoggedSource {
+        fn caps(&self) -> SourceCaps {
+            StubSource.caps()
+        }
+        fn start(&mut self) -> Result<(), CaptureError> {
+            Ok(())
+        }
+        fn next_frame(&mut self) -> Result<Option<Frame>, CaptureError> {
+            Ok(None)
+        }
+        fn stop(&mut self) {
+            self.0.stopped.fetch_add(1, Ordering::SeqCst);
+        }
+        fn ensure_illuminated(&mut self) {
+            self.0.illuminated.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for LoggedSource {
+        fn drop(&mut self) {
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A dispatcher whose engine answers `outcome` with `similarity` behind
+    /// it, whose captures are logged, and whose backoff persists to `path`.
+    struct TestRig {
+        disp: Disp,
+        calls: Arc<RunnerCalls>,
+        captures: Arc<CaptureLog>,
+        clock: MockClock,
+    }
+
+    fn rig_with(
+        outcome: VerifyOutcome,
+        similarity: Option<f32>,
+        backoff: BackoffStore,
+        backoff_path: Option<PathBuf>,
+    ) -> TestRig {
+        let clock = MockClock::new(Instant::now());
+        let captures = Arc::new(CaptureLog::default());
+        let log = Arc::clone(&captures);
+        let daemon = Daemon::new(
+            MockSupervisor::new(),
+            &models(),
+            Duration::from_secs(30),
+            clock.clone(),
+            Some(Box::new(move || {
+                log.opened.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(LoggedSource(Arc::clone(&log))) as Box<dyn CaptureSource>)
+            })),
+        )
+        .unwrap();
+        let mut runner = verifier(outcome);
+        runner.similarity = similarity;
+        let calls = Arc::clone(&runner.calls);
+        let disp = DaemonDispatcher::new(daemon, runner, backoff, backoff_path, clock.clone());
+        TestRig {
+            disp,
+            calls,
+            captures,
+            clock,
+        }
+    }
+
+    fn rig(outcome: VerifyOutcome, similarity: Option<f32>) -> TestRig {
+        rig_with(
+            outcome,
+            similarity,
+            BackoffStore::new(BackoffConfig::default()),
+            None,
+        )
+    }
+
+    /// A dispatcher with the given capture factory, or none.
+    fn disp_with_factory(factory: Option<CaptureFactory>) -> (Disp, Arc<RunnerCalls>) {
+        let clock = MockClock::new(Instant::now());
+        let daemon = Daemon::new(
+            MockSupervisor::new(),
+            &models(),
+            Duration::from_secs(30),
+            clock.clone(),
+            factory,
+        )
+        .unwrap();
+        let runner = verifier(VerifyOutcome::match_(0.9));
+        let calls = Arc::clone(&runner.calls);
+        let disp = DaemonDispatcher::new(
+            daemon,
+            runner,
+            BackoffStore::new(BackoffConfig::default()),
+            None,
+            clock,
+        );
+        (disp, calls)
+    }
+
+    fn phase_and_open(disp: &Disp) -> (LcPhase, bool) {
+        let st = disp.state.lock().expect("dispatcher mutex");
+        (st.daemon.phase(), st.daemon.capture_open())
+    }
+
+    /// The happy path, and everything a test tells: these four fields and no
+    /// fifth (the pattern below stops compiling when one is added).
+    #[test]
+    fn a_test_reports_a_match_and_how_similar_it_was() {
+        let rig = rig(VerifyOutcome::match_(0.71), Some(0.71));
+
+        let outcome = rig.disp.test_recognition(1000).expect("a verdict");
+
+        let RecognitionOutcome {
+            verdict,
+            similarity_percent,
+            accept_from_percent,
+            liveness,
+        } = outcome;
+        assert_eq!(verdict, TestVerdict::Match);
+        assert_eq!(similarity_percent, 71);
+        assert_eq!(accept_from_percent, 36);
+        assert_eq!(liveness, TestLiveness::Passed);
+    }
+
+    #[test]
+    fn a_test_reports_a_face_that_is_not_similar_enough() {
+        let rig = rig(VerifyOutcome::no_match("below threshold"), Some(0.22));
+
+        let outcome = rig.disp.test_recognition(1000).expect("a verdict");
+
+        assert_eq!(outcome.verdict, TestVerdict::NoMatch);
+        assert_eq!(outcome.similarity_percent, 22);
+        assert_eq!(outcome.accept_from_percent, 36);
+        assert_eq!(outcome.liveness, TestLiveness::Passed);
+    }
+
+    /// The engine knows which gate fired and by how much. The test's caller
+    /// is told that the liveness check failed.
+    #[test]
+    fn a_test_reports_a_failed_liveness_check_without_its_detail() {
+        let rig = rig(VerifyOutcome::no_match("pad veto: energy (0.123)"), None);
+
+        let outcome = rig.disp.test_recognition(1000).expect("a verdict");
+
+        assert_eq!(outcome.verdict, TestVerdict::NoMatch);
+        assert_eq!(outcome.liveness, TestLiveness::Failed);
+        assert_eq!(outcome.similarity_percent, 0, "no comparison is reported");
+    }
+
+    #[test]
+    fn a_test_reports_no_face_and_no_profile_as_what_they_are() {
+        let no_face = rig(VerifyOutcome::no_match("no face"), None);
+        let outcome = no_face.disp.test_recognition(1000).expect("a verdict");
+        assert_eq!(outcome.verdict, TestVerdict::NoFace);
+        assert_eq!(outcome.liveness, TestLiveness::NotChecked);
+
+        let no_profile = rig(VerifyOutcome::no_match("no enrollment"), None);
+        let outcome = no_profile.disp.test_recognition(1000).expect("a verdict");
+        assert_eq!(outcome.verdict, TestVerdict::NoProfile);
+        assert_eq!(outcome.liveness, TestLiveness::NotChecked);
+    }
+
+    /// A test has to predict a login, so it goes through the engine a login
+    /// goes through: the dispatcher's one runner serves both.
+    #[test]
+    fn a_test_uses_the_engine_authentication_uses() {
+        let rig = rig(VerifyOutcome::match_(0.71), Some(0.71));
+
+        attempt_fresh(&rig.disp, 1000);
+        rig.disp.test_recognition(1000).expect("a verdict");
+
+        assert_eq!(rig.calls.plain.load(Ordering::SeqCst), 1, "the PAM verify");
+        assert_eq!(rig.calls.detailed.load(Ordering::SeqCst), 1, "the test");
+    }
+
+    /// And it sets the camera up as an authentication does: one capture from
+    /// the daemon's own factory, asked for an illuminated window.
+    #[test]
+    fn a_test_opens_the_capture_the_way_an_authentication_does() {
+        let rig = rig(VerifyOutcome::match_(0.71), Some(0.71));
+
+        rig.disp.test_recognition(1000).expect("a verdict");
+
+        assert_eq!(CaptureLog::count(&rig.captures.opened), 1);
+        assert_eq!(
+            CaptureLog::count(&rig.captures.illuminated),
+            1,
+            "verification must not start in the dark half of the emitter cycle"
+        );
+    }
+
+    /// One attempt, with the deadline an authentication gets.
+    #[test]
+    fn a_test_is_one_attempt_bounded_like_an_authentication() {
+        let rig = rig(VerifyOutcome::no_match("no face"), None);
+
+        let before = Instant::now();
+        rig.disp.test_recognition(1000).expect("a verdict");
+        let after = Instant::now();
+
+        assert_eq!(rig.calls.detailed.load(Ordering::SeqCst), 1, "one attempt");
+        let deadline = rig
+            .calls
+            .detailed_deadline
+            .lock()
+            .expect("calls")
+            .expect("the engine was given a deadline");
+        assert!(
+            deadline >= before + VERIFY_TIMEOUT && deadline <= after + VERIFY_TIMEOUT,
+            "the deadline is the PAM verify timeout from the moment the engine starts"
+        );
+    }
+
+    /// Whatever the engine concluded, the capture is stopped and let go, and
+    /// the lifecycle is cold again: nothing keeps the emitter armed.
+    #[test]
+    fn the_capture_is_closed_after_a_test_whatever_it_found() {
+        for (outcome, similarity) in [
+            (VerifyOutcome::match_(0.71), Some(0.71)),
+            (VerifyOutcome::no_match("below threshold"), Some(0.22)),
+            (VerifyOutcome::no_match("pad veto: learned"), None),
+            (VerifyOutcome::no_match("no face"), None),
+            (VerifyOutcome::no_match("no enrollment"), None),
+            (VerifyOutcome::no_match("timeout"), None),
+            (VerifyOutcome::unavailable("inference failed"), None),
+        ] {
+            let said = format!("{outcome:?}");
+            let rig = rig(outcome, similarity);
+
+            let _ = rig.disp.test_recognition(1000);
+
+            assert_eq!(CaptureLog::count(&rig.captures.opened), 1, "{said}");
+            assert_eq!(CaptureLog::count(&rig.captures.stopped), 1, "{said}");
+            assert_eq!(CaptureLog::count(&rig.captures.dropped), 1, "{said}");
+            assert_eq!(phase_and_open(&rig.disp), (LcPhase::Cold, false), "{said}");
+        }
+    }
+
+    /// Unwinding out of the engine is not an exception to that. (The release
+    /// build aborts instead; this is the test build's path.)
+    #[test]
+    fn the_capture_is_closed_even_if_the_engine_unwinds() {
+        struct Unwinding;
+        impl VerifyRunner for Unwinding {
+            fn run_verify(
+                &mut self,
+                _capture: &mut dyn CaptureSource,
+                _target_uid: u32,
+                _deadline: Instant,
+            ) -> VerifyOutcome {
+                VerifyOutcome::unavailable("unused")
+            }
+            fn run_verify_detailed(
+                &mut self,
+                _capture: &mut dyn CaptureSource,
+                _target_uid: u32,
+                _deadline: Instant,
+            ) -> VerifyDetail {
+                panic!("the engine fell over")
+            }
+        }
+
+        let clock = MockClock::new(Instant::now());
+        let captures = Arc::new(CaptureLog::default());
+        let log = Arc::clone(&captures);
+        let daemon = Daemon::new(
+            MockSupervisor::new(),
+            &models(),
+            Duration::from_secs(30),
+            clock.clone(),
+            Some(Box::new(move || {
+                Ok(Box::new(LoggedSource(Arc::clone(&log))) as Box<dyn CaptureSource>)
+            })),
+        )
+        .unwrap();
+        let disp = DaemonDispatcher::new(
+            daemon,
+            Unwinding,
+            BackoffStore::new(BackoffConfig::default()),
+            None,
+            clock,
+        );
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = disp.test_recognition(1000);
+        }));
+
+        assert!(unwound.is_err(), "the engine's panic propagates");
+        assert_eq!(CaptureLog::count(&captures.stopped), 1);
+        assert_eq!(CaptureLog::count(&captures.dropped), 1);
+    }
+
+    /// An authentication that has the camera keeps it. The test is told the
+    /// camera is busy, at once, and has touched nothing.
+    #[test]
+    fn a_test_during_an_authentication_is_busy_and_leaves_it_alone() {
+        let rig = rig(VerifyOutcome::match_(0.71), Some(0.71));
+        rig.disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+
+        let refused = rig.disp.test_recognition(1000);
+
+        assert_eq!(refused, Err(RecognitionTestError::CameraBusy));
+        assert_eq!(rig.calls.detailed.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            CaptureLog::count(&rig.captures.opened),
+            1,
+            "no second capture"
+        );
+        assert_eq!(
+            CaptureLog::count(&rig.captures.stopped),
+            0,
+            "the authentication's capture is still running"
+        );
+        assert_eq!(phase_and_open(&rig.disp), (LcPhase::Warming, true));
+
+        // And the authentication carries on as if nothing had happened.
+        let reply = rig.disp.dispatch(&body(1000, AuthPhase::Verify)).unwrap();
+        assert_eq!(reply.verdict, Verdict::Match);
+        rig.disp.dispatch(&body(1000, AuthPhase::Release)).unwrap();
+    }
+
+    /// `dispatch` holds the dispatcher's lock for the whole of a verify. A
+    /// test must not queue behind it: busy is an answer, waiting is not.
+    #[test]
+    fn a_test_does_not_wait_for_a_verify_in_flight() {
+        let rig = rig(VerifyOutcome::match_(0.71), Some(0.71));
+        let held = rig.disp.state.lock().expect("lock");
+
+        let start = Instant::now();
+        let refused = std::thread::scope(|s| {
+            s.spawn(|| rig.disp.test_recognition(1000))
+                .join()
+                .expect("the test returns")
+        });
+
+        drop(held);
+        assert_eq!(refused, Err(RecognitionTestError::CameraBusy));
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "answered at once, not after the verify"
+        );
+        assert_eq!(rig.calls.detailed.load(Ordering::SeqCst), 0);
+    }
+
+    /// Another program holding the camera is the same condition.
+    #[test]
+    fn a_camera_another_program_holds_is_busy() {
+        let (disp, calls) = disp_with_factory(Some(Box::new(|| {
+            Err(DaemonError::CameraBusy(
+                "in use by another program (V4L2 VIDIOC_S_FMT returned EBUSY)".into(),
+            ))
+        })));
+
+        assert_eq!(
+            disp.test_recognition(1000),
+            Err(RecognitionTestError::CameraBusy)
+        );
+        assert_eq!(calls.detailed.load(Ordering::SeqCst), 0);
+        assert_eq!(phase_and_open(&disp), (LcPhase::Cold, false));
+    }
+
+    #[test]
+    fn a_test_without_a_camera_says_so() {
+        let (none, _) = disp_with_factory(None);
+        assert_eq!(
+            none.test_recognition(1000),
+            Err(RecognitionTestError::NoCamera)
+        );
+        assert_eq!(phase_and_open(&none), (LcPhase::Cold, false));
+
+        let (unplugged, _) = disp_with_factory(Some(Box::new(|| {
+            Err(DaemonError::Capture(
+                "no IR camera found via topology selection".into(),
+            ))
+        })));
+        assert_eq!(
+            unplugged.test_recognition(1000),
+            Err(RecognitionTestError::NoCamera)
+        );
+        assert_eq!(phase_and_open(&unplugged), (LcPhase::Cold, false));
+    }
+
+    /// A test is not an authentication: failing it any number of times
+    /// neither counts towards the lockout nor writes the backoff file.
+    #[test]
+    fn a_failed_test_does_not_count_towards_the_lockout() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let path = dir.path().join("backoff.json");
+        let rig = rig_with(
+            VerifyOutcome::no_match("below threshold"),
+            Some(0.22),
+            BackoffStore::new(BackoffConfig::default()),
+            Some(path.clone()),
+        );
+
+        for _ in 0..8 {
+            let outcome = rig.disp.test_recognition(1000).expect("a verdict");
+            assert_eq!(outcome.verdict, TestVerdict::NoMatch);
+        }
+
+        {
+            let st = rig.disp.state.lock().expect("dispatcher mutex");
+            assert_eq!(st.backoff.attempts(1000), 0, "no failure was recorded");
+            assert!(!st.backoff.is_locked(1000, st.clock.now()));
+        }
+        assert!(!path.exists(), "the backoff file was never written");
+
+        // The next real attempt is judged as the first one.
+        let reply = attempt_fresh(&rig.disp, 1000);
+        assert_eq!(reply.verdict, Verdict::NoMatch, "not RateLimited");
+    }
+
+    /// Nor does a test consult the lockout or clear it: a locked-out user
+    /// can still run one, and passing it does not let them back in.
+    #[test]
+    fn a_test_neither_reads_nor_clears_a_lockout() {
+        let dir = tempfile::tempdir().expect("tmpdir");
+        let path = dir.path().join("backoff.json");
+        let clock_seed = MockClock::new(Instant::now());
+        let mut locked = BackoffStore::new(BackoffConfig::default());
+        for _ in 0..3 {
+            locked.record_failure(1000, clock_seed.now());
+        }
+        let rig = rig_with(
+            VerifyOutcome::match_(0.71),
+            Some(0.71),
+            locked,
+            Some(path.clone()),
+        );
+        let remaining_before = backoff_remaining(&rig.disp, 1000);
+        assert!(remaining_before > 0, "precondition: uid 1000 is locked out");
+
+        let outcome = rig.disp.test_recognition(1000).expect("a verdict");
+
+        assert_eq!(
+            outcome.verdict,
+            TestVerdict::Match,
+            "the lockout was not read"
+        );
+        {
+            let st = rig.disp.state.lock().expect("dispatcher mutex");
+            assert_eq!(st.backoff.attempts(1000), 3, "the lockout was not cleared");
+        }
+        assert_eq!(backoff_remaining(&rig.disp, 1000), remaining_before);
+        assert!(!path.exists(), "the backoff file was never written");
+
+        // A real attempt is still refused.
+        let reply = attempt_fresh(&rig.disp, 1000);
+        assert_eq!(reply.verdict, Verdict::RateLimited);
+        let _ = &rig.clock;
+    }
+
+    /// The other direction: the similarity exists for the test alone. A PAM
+    /// verify takes the plain path, and its reply for a non-match carries a
+    /// score of zero, as it always has.
+    #[test]
+    fn a_pam_verify_never_carries_what_the_test_is_told() {
+        let rig = rig(VerifyOutcome::no_match("below threshold"), Some(0.22));
+
+        let reply = attempt_fresh(&rig.disp, 1000);
+
+        assert_eq!(reply.verdict, Verdict::NoMatch);
+        assert_eq!(reply.score, 0.0);
+        assert_eq!(reply.reason.as_deref(), Some("score too low"));
+        assert_eq!(rig.calls.plain.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            rig.calls.detailed.load(Ordering::SeqCst),
+            0,
+            "the detailed path is the test's alone"
+        );
+    }
+
+    // --- warm timeout (issue #64) ---------------------------------------------
+
+    /// Spec §5.5.2: a stream that was prepared and not verified within the
+    /// warm timeout is closed. `Daemon::tick` did that and nothing called
+    /// it; the dispatcher's tick is what the listener calls.
+    #[test]
+    fn a_tick_gives_up_a_warm_capture_after_the_warm_timeout() {
+        let rig = rig(VerifyOutcome::match_(0.9), None);
+        rig.disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+
+        rig.clock.advance(Duration::from_secs(29));
+        rig.disp.tick();
+        assert_eq!(
+            phase_and_open(&rig.disp),
+            (LcPhase::Warming, true),
+            "inside the warm window the stream is the client's"
+        );
+        assert_eq!(CaptureLog::count(&rig.captures.stopped), 0);
+
+        rig.clock.advance(Duration::from_secs(2));
+        rig.disp.tick();
+        assert_eq!(phase_and_open(&rig.disp), (LcPhase::Cold, false));
+        assert_eq!(CaptureLog::count(&rig.captures.stopped), 1);
+        assert_eq!(
+            CaptureLog::count(&rig.captures.dropped),
+            1,
+            "the camera is given up, not only stopped"
+        );
+    }
+
+    /// The client that comes back after that is told the truth: there is no
+    /// stream to verify on. That is not a failed attempt.
+    #[test]
+    fn a_verify_after_the_warm_timeout_is_refused_and_counts_for_nothing() {
+        let rig = rig(VerifyOutcome::match_(0.9), None);
+        rig.disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+        rig.clock.advance(Duration::from_secs(31));
+        rig.disp.tick();
+
+        let late = rig.disp.dispatch(&body(1000, AuthPhase::Verify));
+
+        assert!(late.is_err(), "{late:?}");
+        assert_eq!(rig.calls.plain.load(Ordering::SeqCst), 0);
+        let st = rig.disp.state.lock().expect("dispatcher mutex");
+        assert_eq!(st.backoff.attempts(1000), 0);
+    }
+
+    /// The warm timeout is about a stream nobody verifies on. One that is
+    /// being verified on is not its business; the listener's bounds on the
+    /// connection end that one.
+    #[test]
+    fn a_tick_leaves_a_stream_that_was_verified_on_alone() {
+        let rig = rig(VerifyOutcome::no_match("below threshold"), Some(0.2));
+        rig.disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+        rig.disp.dispatch(&body(1000, AuthPhase::Verify)).unwrap();
+
+        rig.clock.advance(Duration::from_secs(120));
+        rig.disp.tick();
+
+        assert_eq!(phase_and_open(&rig.disp), (LcPhase::Verifying, true));
+        assert_eq!(CaptureLog::count(&rig.captures.stopped), 0);
+    }
+
+    /// The listener ticks from the thread that serves the socket. A verify
+    /// or a recognition test holds the dispatcher for seconds, and neither
+    /// is a warm stream: the tick skips, it does not queue.
+    #[test]
+    fn a_tick_does_not_wait_for_whoever_holds_the_dispatcher() {
+        let rig = rig(VerifyOutcome::match_(0.9), None);
+        rig.disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+        rig.clock.advance(Duration::from_secs(31));
+        let held = rig.disp.state.lock().expect("lock");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let returned = std::thread::scope(|s| {
+            s.spawn(|| {
+                rig.disp.tick();
+                let _ = tx.send(());
+            });
+            let returned = rx.recv_timeout(Duration::from_secs(1)).is_ok();
+            assert_eq!(held.daemon.phase(), LcPhase::Warming, "nothing was done");
+            // Let go before the scope joins, so that a tick that did wait
+            // fails this test instead of hanging it.
+            drop(held);
+            returned
+        });
+        assert!(returned, "the tick waited for the dispatcher");
+
+        // The next tick finds the lock free and does what this one could not.
+        rig.disp.tick();
+        assert_eq!(phase_and_open(&rig.disp), (LcPhase::Cold, false));
+    }
+
+    fn socket_send(stream: &std::os::unix::net::UnixStream, msg: &impl serde::Serialize) {
+        let mut writer = stream.try_clone().expect("clone");
+        namtor_proto::framing::encode(msg, &mut writer).expect("encode");
+    }
+
+    fn socket_recv<T: serde::de::DeserializeOwned>(stream: &std::os::unix::net::UnixStream) -> T {
+        let mut reader = stream.try_clone().expect("clone");
+        let value = namtor_proto::framing::decode(&mut reader).expect("decode");
+        serde_json::from_value(value).expect("the expected message")
+    }
+
+    fn socket_status(stream: &std::os::unix::net::UnixStream) -> StatusReply {
+        socket_send(stream, &namtor_proto::pam::AuthRequest::Status);
+        socket_recv(stream)
+    }
+
+    /// As the daemon is wired: the PAM listener over the dispatcher. A
+    /// client prepares, keeps its connection and keeps talking, so nothing
+    /// about the connection ends it. Thirty seconds on (the clock is the
+    /// test's) the camera is closed all the same, on the listener's
+    /// schedule.
+    #[test]
+    fn the_listener_gives_up_a_warm_stream_whatever_its_client_does() {
+        use crate::listener::{ConnectionLimits, Listener};
+        use namtor_proto::pam::{AuthRequest, HelloMsg, StreamState};
+
+        let TestRig {
+            disp,
+            captures,
+            clock,
+            ..
+        } = rig(VerifyOutcome::match_(0.9), None);
+        let disp = Arc::new(disp);
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let sock = tmp.path().join("auth.sock");
+        let gid = nix::unistd::getgid().as_raw() as u32;
+        let listener = Listener::bind(&sock, gid, disp.clone())
+            .expect("bind")
+            // The connection's own bounds are out of the way.
+            .with_limits(ConnectionLimits {
+                idle: Duration::from_secs(60),
+                total: Duration::from_secs(60),
+            });
+        let served = std::thread::spawn(move || listener.accept_one_blocking());
+
+        let s = std::os::unix::net::UnixStream::connect(&sock).expect("connect");
+        s.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("timeout");
+        let hello: HelloMsg = socket_recv(&s);
+        let mut prepare = body(1000, AuthPhase::Prepare);
+        prepare.nonce = hello.nonce;
+        socket_send(&s, &AuthRequest::Auth(prepare.clone()));
+        let _: AuthReply = socket_recv(&s);
+        assert_eq!(socket_status(&s).stream, StreamState::Warming);
+        assert_eq!(CaptureLog::count(&captures.stopped), 0);
+
+        clock.advance(Duration::from_secs(31));
+
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut stream = socket_status(&s).stream;
+        while stream != StreamState::Closed && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            stream = socket_status(&s).stream;
+        }
+        assert_eq!(
+            stream,
+            StreamState::Closed,
+            "the warm timeout has to fire while the connection is open"
+        );
+        assert_eq!(CaptureLog::count(&captures.stopped), 1);
+        assert_eq!(CaptureLog::count(&captures.dropped), 1);
+
+        // The client is still served, and is told that its stream is gone.
+        let mut verify = prepare;
+        verify.phase = AuthPhase::Verify;
+        socket_send(&s, &AuthRequest::Auth(verify));
+        let reply: AuthReply = socket_recv(&s);
+        assert_eq!(reply.verdict, Verdict::Unavailable);
+
+        drop(s);
+        served.join().expect("join").expect("served");
+        assert_eq!(phase_and_open(&disp), (LcPhase::Cold, false));
+    }
+
+    /// And with nobody connected at all: the accept loop is the schedule,
+    /// not the arrival of a client.
+    #[test]
+    fn the_accept_loop_gives_up_a_warm_stream_with_no_client_connected() {
+        use crate::listener::Listener;
+
+        let TestRig {
+            disp,
+            captures,
+            clock,
+            ..
+        } = rig(VerifyOutcome::match_(0.9), None);
+        let disp = Arc::new(disp);
+        let tmp = tempfile::tempdir().expect("tmpdir");
+        let listener =
+            Listener::bind(&tmp.path().join("auth.sock"), 0u32, disp.clone()).expect("bind");
+        disp.dispatch(&body(1000, AuthPhase::Prepare)).unwrap();
+
+        assert!(listener.accept_one().expect("accept_one").is_none());
+        assert_eq!(
+            phase_and_open(&disp),
+            (LcPhase::Warming, true),
+            "inside the warm window the accept loop leaves the stream alone"
+        );
+
+        clock.advance(Duration::from_secs(31));
+        assert!(listener.accept_one().expect("accept_one").is_none());
+
+        assert_eq!(phase_and_open(&disp), (LcPhase::Cold, false));
+        assert_eq!(CaptureLog::count(&captures.stopped), 1);
+    }
+
+    /// The PAM socket speaks `LifecycleDispatch`: three phases and a status
+    /// snapshot. None of them is a test, and the match below stops compiling
+    /// if a phase is added without deciding that here.
+    #[test]
+    fn no_pam_request_runs_a_test() {
+        let rig = rig(VerifyOutcome::no_match("below threshold"), Some(0.22));
+
+        for phase in [AuthPhase::Prepare, AuthPhase::Verify, AuthPhase::Release] {
+            match phase {
+                AuthPhase::Prepare | AuthPhase::Verify | AuthPhase::Release => {}
+            }
+            let reply = rig.disp.dispatch(&body(1000, phase)).unwrap();
+            assert_eq!(reply.score, 0.0, "{phase:?}");
+        }
+        let _ = rig.disp.snapshot();
+
+        assert_eq!(rig.calls.detailed.load(Ordering::SeqCst), 0);
     }
 }

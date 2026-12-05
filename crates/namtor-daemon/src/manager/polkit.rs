@@ -1,73 +1,124 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Polkit authorization for the `org.namtor.Manager` D-Bus interface (spec §9.1,
-//! plan task 12).
+//! Who may change things through the `org.namtor.Manager` D-Bus interfaces
+//! (spec §9.1, issue #43).
+//!
+//! The rule is **one unlock per connection**. A client asks to be unlocked
+//! (`org.namtor.Access1.Unlock`); the daemon asks polkit about that caller,
+//! for the single action the package declares ([`action::MANAGE`]), with user
+//! interaction allowed, so the session's polkit agent puts up the password
+//! dialog. A yes is remembered under the caller's unique bus name until that
+//! name leaves the bus. From then on the caller may do everything; until
+//! then it may change nothing, its own face profile included — adding a face
+//! to an account adds a way into it.
 //!
 //! Two [`PolkitAuthority`](crate::dbus::PolkitAuthority) implementations:
 //!
-//! - [`SystemPolkit`] — real polkit via `org.freedesktop.PolicyKit1.Authority`
-//!   on the system bus. Holds an `Option<zbus::blocking::Connection>`; `None`
-//!   when the system bus or polkitd is unavailable → every check fails closed
-//!   (`Denied`), **except** self-enrollment (see below). The D-Bus method
-//!   `CheckAuthorization(subject, action_id, details, flags, cancellation_id)`
-//!   is called with `flags = 0` (no user interaction). If polkit returns
-//!   `is_authorized` → [`AuthzDecision::Allowed`]; if `is_challenge` →
-//!   [`AuthzDecision::Challenge`]; otherwise [`AuthzDecision::Denied`]. Any
-//!   D-Bus error → `Denied` (fail closed).
+//! - [`SystemPolkit`] — the real one.
 //!
-//!   **Self-enrollment short-circuit.** When `action_id == action::ENROLL_SELF`
-//!   and `peer.uid == target_uid` and `peer.bus_name` is non-empty, the check
-//!   returns [`AuthzDecision::Allowed`] without contacting polkit. The daemon
-//!   runs as user `namtor` and is not a trusted caller for `CheckAuthorization`
-//!   with a `system-bus-name` subject belonging to another identity (the GUI
-//!   app user); polkit rejects such calls with "Only trusted callers can use
-//!   CheckAuthorization() for subjects belonging to other identities". The
-//!   peer's uid and bus_name are resolved by [`resolve_peer_identity`](crate::manager::bus::resolve_peer_identity)
-//!   from the bus daemon's `GetConnectionCredentials`, which is the trusted
-//!   source — not forgeable by the peer. The non-empty `bus_name` requirement
-//!   ensures socket-based peers (PAM module, `bus_name == ""`) cannot gain
-//!   authorization through this path. Cross-user enrollment, delete, configure,
-//!   and configure-pam always go through polkit.
+//!   - [`check`](PolkitAuthority::check) is answered from memory: `Allowed`
+//!     for root and for an unlocked caller, `Challenge` for one that has not
+//!     unlocked. It never contacts polkit, so a method call cannot raise a
+//!     dialog, and a caller that polls costs a set lookup rather than a
+//!     polkit round trip.
+//!   - [`ask_unlock`](PolkitAuthority::ask_unlock) is the one place polkit
+//!     is asked: `CheckAuthorization(subject, action_id, details, flags,
+//!     cancellation_id)` on `org.freedesktop.PolicyKit1.Authority`, with
+//!     `flags = AllowUserInteraction`. The call blocks while the dialog is
+//!     up, for at most [`UNLOCK_TIMEOUT`], so the bus service makes it on a
+//!     thread of its own (issue #56). Anything but `is_authorized` — a wrong
+//!     password, a dismissed dialog, a rule that says no, a D-Bus error, no
+//!     polkit at all — leaves the caller locked (fail closed), and the
+//!     answer says which kind it was: somebody said no, or nobody could be
+//!     asked ([`UnlockAnswer`]).
+//!   - [`cancel_unlock`](PolkitAuthority::cancel_unlock) withdraws a
+//!     question nobody is waiting for any more, which takes its dialog down.
+//!   - [`remember`](PolkitAuthority::remember) records a yes, and
+//!     [`forget`](PolkitAuthority::forget) drops a caller that left the bus.
+//!     Asking does not remember: whoever asked first makes sure the caller
+//!     has not left meanwhile.
+//!
+//!   **Why the unlock is tied to the bus name.** The unique connection name
+//!   comes from the bus daemon (`resolve_peer_identity`), cannot be forged by
+//!   the peer and is never handed out twice, so an unlock cannot be inherited
+//!   by another process of the same user or by a later one.
+//!
+//!   **root** needs no unlock: it can already do anything to the machine,
+//!   and `sudo namtor-cli …` has no session agent to answer a dialog.
+//!
+//!   **Socket peers** (the PAM module, `bus_name == ""`) are refused
+//!   outright, whatever their uid: this path is for D-Bus clients.
+//!
+//!   **The daemon must own the action.** It runs as the system user `namtor`
+//!   and asks about a subject that is somebody else. polkit answers that only
+//!   for root and for an action's owner
+//!   (`org.freedesktop.policykit.owner`), and rejects everybody else with
+//!   "Only trusted callers … can use CheckAuthorization() for subjects
+//!   belonging to other identities". Until #43 the policy carried no such
+//!   annotation, and every privileged operation was denied with no prompt.
 //!
 //! - [`StubPolkit`] — deterministic stub for tests that exercise D-Bus
 //!   mechanics and profile persistence, not real authorization. Root is admin,
 //!   self-enrollment is allowed for own uid, everything else is denied.
 //
-// allow: SIZE_OK — 97 pure LOC production + 20 tests in a single cohesive
-// authorization module. Splitting SystemPolkit/StubPolkit into separate files
-// would fragment the PolkitAuthority implementations and their shared test
-// harness (MockPolkit, peer helpers).
+// allow: SIZE_OK — one cohesive authorization module. Splitting
+// SystemPolkit/StubPolkit into separate files would fragment the
+// PolkitAuthority implementations and their shared test harness (MockPolkit,
+// peer helpers).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use zbus::zvariant::Value;
 
-use crate::dbus::{action, AuthzDecision, PeerIdentity, PolkitAuthority};
+use crate::dbus::{
+    action, AuthzDecision, NobodyToAsk, PeerIdentity, PolkitAuthority, UnlockAnswer,
+};
 
 const POLKIT_BUS_NAME: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_OBJECT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const POLKIT_INTERFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 
-/// `CheckAuthorizationFlags = 0` — no user interaction. The daemon checks
-/// whether the subject is *currently* authorized; if not but authentication
-/// would succeed, polkit returns `is_challenge = true` and the daemon maps that
-/// to [`AuthzDecision::Challenge`] so the client can drive interactive auth.
-const CHECK_FLAGS_NONE: u32 = 0;
+/// `CheckAuthorizationFlags.AllowUserInteraction`: polkit may ask the
+/// subject's session agent to authenticate the user, and answers once that
+/// is done.
+const CHECK_ALLOW_USER_INTERACTION: u32 = 1;
+
+/// The longest an unlock waits for the user to answer the password dialog.
+/// A thread of the daemon and a question at polkit are held for as long, so
+/// a dialog nobody answers must not hold them for ever.
+pub const UNLOCK_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The error polkit answers a `CheckAuthorization` with that was cancelled.
+const POLKIT_ERROR_CANCELLED: &str = "org.freedesktop.PolicyKit1.Error.Cancelled";
+
+/// Set in the details of polkit's answer when the user dismissed the
+/// dialog, as opposed to failing to authenticate.
+const POLKIT_DETAIL_DISMISSED: &str = "polkit.dismissed";
 
 /// Real polkit authority backed by `org.freedesktop.PolicyKit1.Authority` on
 /// the system bus.
 ///
 /// Construct with [`SystemPolkit::default`] in production (connects to the
 /// system bus, fails closed if unavailable) or [`SystemPolkit::for_testing`]
-/// in tests (simulates a missing authority).
+/// in tests (simulates a missing authority). Clones share one memory of who
+/// has unlocked: the daemon's services each hold a clone, and an unlock
+/// through one counts for all.
+#[derive(Clone)]
 pub struct SystemPolkit {
     conn: Option<zbus::blocking::Connection>,
+    /// Unique bus names of the callers that have unlocked.
+    unlocked: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SystemPolkit {
-    /// Simulate a missing polkit authority (no system bus / no polkitd). Every
-    /// check returns [`AuthzDecision::Denied`].
+    /// Simulate a missing polkit authority (no system bus / no polkitd).
+    /// Nobody can unlock; root still needs no unlock.
     pub fn for_testing() -> Self {
-        Self { conn: None }
+        Self {
+            conn: None,
+            unlocked: Arc::default(),
+        }
     }
 
     /// Point the authority at an arbitrary connection.
@@ -75,25 +126,55 @@ impl SystemPolkit {
     /// Without this the only constructors are the real system bus and
     /// `for_testing`, whose `None` returns before the D-Bus call — so the
     /// subject that goes out and the result that comes back were serialised
-    /// and deserialised by no test. A mismatch there denies every privileged
-    /// operation with no prompt, which is indistinguishable from a polkit
-    /// rule saying no.
+    /// and deserialised by no test. A mismatch there refuses every unlock
+    /// with no prompt, which is indistinguishable from a polkit rule saying
+    /// no.
     ///
     /// **This is for tests only** — production uses [`Self::default`].
     pub fn with_connection(conn: zbus::blocking::Connection) -> Self {
-        Self { conn: Some(conn) }
+        Self {
+            conn: Some(conn),
+            unlocked: Arc::default(),
+        }
+    }
+
+    /// Record `bus_name` as unlocked without asking polkit, for tests of
+    /// what an unlocked caller may do. The real path is
+    /// [`ask_unlock`](PolkitAuthority::ask_unlock) and then
+    /// [`remember`](PolkitAuthority::remember).
+    #[cfg(test)]
+    pub(crate) fn unlock_for_testing(&self, bus_name: &str) {
+        self.unlocked().insert(bus_name.to_string());
+    }
+
+    fn unlocked(&self) -> MutexGuard<'_, HashSet<String>> {
+        // A poisoned lock means a panic while the set was held; the set is
+        // only ever inserted into or removed from, so it is still coherent.
+        self.unlocked
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// root, or a caller that has unlocked.
+    fn may_manage(&self, peer: &PeerIdentity) -> bool {
+        peer.uid == 0 || self.unlocked().contains(&peer.bus_name)
     }
 }
 
 impl Default for SystemPolkit {
-    /// Connect to the system bus for polkit checks. If the bus is unavailable,
-    /// every [`PolkitAuthority::check`] call returns [`AuthzDecision::Denied`].
+    /// Connect to the system bus for polkit. If the bus is unavailable,
+    /// nobody but root can manage anything.
     fn default() -> Self {
-        let conn = zbus::blocking::Connection::system().ok();
+        let conn = zbus::blocking::connection::Builder::system()
+            .and_then(|builder| builder.method_timeout(UNLOCK_TIMEOUT).build())
+            .ok();
         if conn.is_none() {
-            tracing::warn!("system bus unavailable — polkit checks will fail closed");
+            tracing::warn!("system bus unavailable — nobody but root can unlock the manager");
         }
-        Self { conn }
+        Self {
+            conn,
+            unlocked: Arc::default(),
+        }
     }
 }
 
@@ -106,26 +187,30 @@ impl std::fmt::Debug for SystemPolkit {
 }
 
 impl PolkitAuthority for SystemPolkit {
-    fn check(&self, action_id: &str, peer: &PeerIdentity, target_uid: u32) -> AuthzDecision {
-        // Self-enrollment short-circuit: authorize from the trusted D-Bus
-        // credentials resolved by resolve_peer_identity, not from polkit. The
-        // daemon (user `namtor`) is not a trusted caller for CheckAuthorization
-        // with a subject belonging to another identity. Requires a non-empty
-        // bus_name so socket peers cannot gain authorization.
-        if action_id == action::ENROLL_SELF && peer.uid == target_uid && !peer.bus_name.is_empty() {
-            return AuthzDecision::Allowed;
-        }
-
-        let Some(conn) = &self.conn else {
-            return AuthzDecision::Denied;
-        };
+    fn check(&self, _action_id: &str, peer: &PeerIdentity, _target_uid: u32) -> AuthzDecision {
         if peer.bus_name.is_empty() {
             return AuthzDecision::Denied;
         }
+        if self.may_manage(peer) {
+            AuthzDecision::Allowed
+        } else {
+            AuthzDecision::Challenge
+        }
+    }
+
+    fn ask_unlock(&self, peer: &PeerIdentity, request: &str) -> UnlockAnswer {
+        if peer.bus_name.is_empty() {
+            return UnlockAnswer::Refused;
+        }
+        if self.may_manage(peer) {
+            return UnlockAnswer::Granted;
+        }
+        let Some(conn) = &self.conn else {
+            return UnlockAnswer::Unavailable(NobodyToAsk::NoPolkit);
+        };
 
         let subject = build_subject(&peer.bus_name);
         let details: HashMap<String, String> = HashMap::new();
-        let cancellation_id = String::new();
 
         let reply = conn.call_method(
             Some(POLKIT_BUS_NAME),
@@ -134,34 +219,101 @@ impl PolkitAuthority for SystemPolkit {
             "CheckAuthorization",
             &(
                 subject,
-                action_id,
+                action::MANAGE,
                 details,
-                CHECK_FLAGS_NONE,
-                cancellation_id,
+                CHECK_ALLOW_USER_INTERACTION,
+                request,
             ),
         );
 
-        match reply {
-            Ok(msg) => {
-                let (is_authorized, is_challenge, _details): (bool, bool, HashMap<String, String>) =
-                    match msg.body().deserialize() {
-                        Ok(v) => v,
-                        Err(_) => return AuthzDecision::Denied,
-                    };
-                if is_authorized {
-                    AuthzDecision::Allowed
-                } else if is_challenge {
-                    AuthzDecision::Challenge
-                } else {
-                    AuthzDecision::Denied
-                }
+        let msg = match reply {
+            Ok(msg) => msg,
+            Err(e) if is_cancelled(&e) => {
+                tracing::debug!(request, "polkit CheckAuthorization was withdrawn");
+                return UnlockAnswer::Unavailable(NobodyToAsk::Withdrawn);
             }
             Err(e) => {
-                tracing::warn!(error = %e, action = action_id, "polkit CheckAuthorization failed");
-                AuthzDecision::Denied
+                tracing::warn!(error = %e, action = action::MANAGE, "polkit CheckAuthorization failed");
+                // If the call gave up waiting, the dialog is still on the
+                // user's screen: take it down. With nothing pending this is
+                // an error polkit returns at once, and of no interest.
+                self.cancel_unlock(request);
+                return UnlockAnswer::Unavailable(if is_timeout(&e) {
+                    NobodyToAsk::TimedOut
+                } else {
+                    NobodyToAsk::NoPolkit
+                });
+            }
+        };
+        match msg
+            .body()
+            .deserialize::<(bool, bool, HashMap<String, String>)>()
+        {
+            Ok((true, _, _)) => UnlockAnswer::Granted,
+            // "The subject could be authorized if more information was
+            // provided, and […] no suitable authentication agent was
+            // available": with interaction allowed, a challenge that comes
+            // back is one nobody put to the user.
+            Ok((false, true, _)) => {
+                tracing::warn!(
+                    uid = peer.uid,
+                    "unlock: the caller's session has no polkit authentication agent"
+                );
+                UnlockAnswer::Unavailable(NobodyToAsk::NoAgent)
+            }
+            Ok((false, false, details)) => {
+                tracing::info!(
+                    uid = peer.uid,
+                    dismissed = details.contains_key(POLKIT_DETAIL_DISMISSED),
+                    "unlock refused"
+                );
+                UnlockAnswer::Refused
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "polkit answered in a shape this daemon cannot read");
+                UnlockAnswer::Unavailable(NobodyToAsk::NoPolkit)
             }
         }
     }
+
+    /// Sent without waiting for a reply. There is nothing in the reply this
+    /// daemon needs, and waiting for one on this connection is bounded only
+    /// by [`UNLOCK_TIMEOUT`]: whoever cancels (the thread that watches for
+    /// clients leaving the bus, for one) would be held as long as the dialog
+    /// it is trying to take down. It has to go out on this connection, too:
+    /// polkit knows a question by its id and by who asked it.
+    fn cancel_unlock(&self, request: &str) {
+        let Some(conn) = &self.conn else {
+            return;
+        };
+        let sent = zbus::Message::method_call(POLKIT_OBJECT_PATH, "CancelCheckAuthorization")
+            .and_then(|m| m.destination(POLKIT_BUS_NAME))
+            .and_then(|m| m.interface(POLKIT_INTERFACE))
+            .and_then(|m| m.with_flags(zbus::message::Flags::NoReplyExpected))
+            .and_then(|m| m.build(&(request,)))
+            .and_then(|msg| conn.send(&msg));
+        if let Err(e) = sent {
+            tracing::warn!(error = %e, request, "polkit CancelCheckAuthorization could not be sent");
+        }
+    }
+
+    fn remember(&self, bus_name: &str) {
+        self.unlocked().insert(bus_name.to_string());
+    }
+
+    fn forget(&self, bus_name: &str) {
+        self.unlocked().remove(bus_name);
+    }
+}
+
+/// Whether polkit ended the check because it was cancelled.
+fn is_cancelled(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(name, _, _) if name.as_str() == POLKIT_ERROR_CANCELLED)
+}
+
+/// Whether the call gave up waiting for polkit's reply.
+fn is_timeout(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::InputOutput(io) if io.kind() == std::io::ErrorKind::TimedOut)
 }
 
 /// Build the polkit subject struct `(sa{sv})` for a system-bus-name subject.
@@ -185,7 +337,11 @@ impl PolkitAuthority for StubPolkit {
         match action {
             action::ENROLL_SELF if peer.uid == target_uid => AuthzDecision::Allowed,
             action::ENROLL_SELF if admin => AuthzDecision::Allowed,
-            action::ENROLL_OTHER | action::DELETE | action::CONFIGURE | action::CONFIGURE_PAM
+            action::MANAGE
+            | action::ENROLL_OTHER
+            | action::DELETE
+            | action::CONFIGURE
+            | action::CONFIGURE_PAM
                 if admin =>
             {
                 AuthzDecision::Allowed
@@ -247,80 +403,72 @@ mod tests {
         assert!(matches!(err, ApiError::Denied { .. }));
     }
 
-    // ---- SystemPolkit self-enrollment short-circuit ----
+    // ---- SystemPolkit: locked until unlocked ----
     //
-    // Self-enrollment (ENROLL_SELF with peer.uid == target_uid and a trusted
-    // D-Bus bus_name) is authorized directly from the credentials resolved by
-    // resolve_peer_identity via GetConnectionCredentials. It does NOT call
-    // polkit CheckAuthorization because the daemon (running as user `namtor`)
-    // is not a trusted caller for subjects belonging to other identities
-    // (the GUI app user's bus name). See the module docs above.
+    // `for_testing()` has no polkit to ask, so nobody can unlock. That is the
+    // state every caller is in before it has unlocked, and the state the
+    // daemon is in when polkitd is not there.
 
     #[test]
-    fn system_self_enroll_allowed_for_own_uid_without_polkit() {
-        // Given: missing polkit authority (for_testing → conn=None) and a
-        // trusted D-Bus peer whose uid matches the target uid.
-        // When: start_enrollment is called for self-enrollment.
-        // Then: the session is allowed — the daemon authorizes from the
-        // trusted GetConnectionCredentials, not from polkit.
+    fn a_locked_caller_cannot_enroll_even_its_own_face() {
+        // Adding a face to an account adds a way into it. Until #43 the
+        // daemon let any process of the logged-in user do it unasked.
         let svc = ManagerService::new(SystemPolkit::for_testing());
-        let sid = svc
+        let err = svc
             .start_enrollment(&peer(1000), 1000, "alice")
-            .expect("self-enroll with trusted D-Bus identity must succeed without polkit");
-        assert!(sid.starts_with("sess-"), "got a valid session id: {sid}");
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Challenge(_)), "got {err:?}");
     }
 
     #[test]
-    fn system_self_enroll_denied_for_mismatched_uid() {
-        // Given: missing polkit and a peer whose uid differs from target.
-        // When: start_enrollment is called (action resolves to ENROLL_OTHER
-        // in the service, but we also test SystemPolkit::check directly).
-        // Then: denied — cross-user enrollment requires polkit admin auth.
+    fn a_locked_caller_is_challenged_whatever_it_asks_for() {
         let polkit = SystemPolkit::for_testing();
-        let decision = polkit.check(action::ENROLL_SELF, &peer(1000), 2000);
-        assert_eq!(decision, AuthzDecision::Denied);
+        for (op, target) in [
+            (action::ENROLL_SELF, 1000),
+            (action::ENROLL_SELF, 2000),
+            (action::ENROLL_OTHER, 1000),
+            (action::DELETE, 1000),
+        ] {
+            assert_eq!(
+                polkit.check(op, &peer(1000), target),
+                AuthzDecision::Challenge,
+                "{op} for uid {target}"
+            );
+        }
     }
 
     #[test]
-    fn system_self_enroll_denied_for_empty_bus_name() {
+    fn a_socket_peer_is_denied_outright() {
         // Given: a peer identity with an empty bus_name (socket peer, not a
         // D-Bus connection) whose uid matches the target.
-        // When: SystemPolkit::check is called with ENROLL_SELF.
-        // Then: denied — the self-enroll short-circuit requires a trusted
-        // D-Bus bus_name; socket identities must not gain authorization.
+        // Then: denied, not challenged — there is nothing it could unlock.
         let polkit = SystemPolkit::for_testing();
         let decision = polkit.check(action::ENROLL_SELF, &peer_no_bus(1000), 1000);
         assert_eq!(decision, AuthzDecision::Denied);
     }
 
     #[test]
-    fn system_enroll_other_not_short_circuited_by_self_rule() {
-        // Given: missing polkit and a peer whose uid matches the target.
-        // When: SystemPolkit::check is called with ENROLL_OTHER.
-        // Then: denied — ENROLL_OTHER always goes through polkit, never
-        // through the self-enroll short-circuit.
-        let polkit = SystemPolkit::for_testing();
-        let decision = polkit.check(action::ENROLL_OTHER, &peer(1000), 1000);
-        assert_eq!(decision, AuthzDecision::Denied);
+    fn without_polkit_nobody_but_root_can_delete_or_configure() {
+        let svc = ManagerService::new(SystemPolkit::for_testing());
+        assert!(matches!(
+            svc.delete_profile(&peer(1000), 1000, "x").unwrap_err(),
+            ApiError::Challenge(_)
+        ));
+        assert!(matches!(
+            svc.rename_profile(&peer(1000), 1000, "x", "y").unwrap_err(),
+            ApiError::Challenge(_)
+        ));
     }
 
     #[test]
-    fn missing_authority_fails_closed_on_delete() {
+    fn root_is_not_held_up_by_a_missing_polkit() {
+        // `sudo namtor-cli …` on a machine with no polkitd: root gets as far
+        // as the operation itself, which fails here for want of a profile.
         let svc = ManagerService::new(SystemPolkit::for_testing());
         let err = svc.delete_profile(&peer(0), 0, "x").unwrap_err();
         assert!(
-            matches!(err, ApiError::Denied { .. }),
-            "missing polkitd must deny even for root, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn missing_authority_fails_closed_on_configure() {
-        let svc = ManagerService::new(SystemPolkit::for_testing());
-        let err = svc.rename_profile(&peer(0), 0, "x", "y").unwrap_err();
-        assert!(
-            matches!(err, ApiError::Denied { .. }),
-            "missing polkitd must deny, got {err:?}"
+            !matches!(err, ApiError::Denied { .. } | ApiError::Challenge(_)),
+            "root must get past authorization, got {err:?}"
         );
     }
 
@@ -464,20 +612,18 @@ mod tests {
         let store: Arc<dyn ProfileStore> = Arc::new(NullProfileStore);
         let svc = ManagerService::new_with_store(SystemPolkit::for_testing(), store);
 
-        // Cross-user enrollment (ENROLL_OTHER) goes through polkit and is
-        // denied when polkit is missing. Self-enrollment is authorized from
-        // trusted D-Bus credentials and tested separately above.
+        // Nobody has unlocked, so nothing may change.
         assert!(matches!(
             svc.start_enrollment(&peer(1000), 2000, "a").unwrap_err(),
-            ApiError::Denied { .. }
+            ApiError::Challenge(_)
         ));
         assert!(matches!(
-            svc.delete_profile(&peer(0), 0, "x").unwrap_err(),
-            ApiError::Denied { .. }
+            svc.delete_profile(&peer(1000), 1000, "x").unwrap_err(),
+            ApiError::Challenge(_)
         ));
         assert!(matches!(
-            svc.rename_profile(&peer(0), 0, "x", "y").unwrap_err(),
-            ApiError::Denied { .. }
+            svc.rename_profile(&peer(1000), 1000, "x", "y").unwrap_err(),
+            ApiError::Challenge(_)
         ));
     }
 
