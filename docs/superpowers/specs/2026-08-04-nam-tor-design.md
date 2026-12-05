@@ -631,10 +631,21 @@ mechanisms, in depth order:
 
 1. **RAII restore.** Every write returns a guard that restores the prior value
    on drop, including during unwind (§4.3 rule 2).
-2. **Watchdog.** The daemon enforces a maximum continuous on-time, default
-   **2 seconds**. Expiry forces the emitter off regardless of pipeline state.
-   This is a safety property, not only a cleanliness one: 850 nm emission at
-   laptop distance should be duty-cycled, not continuous.
+2. **Watchdog.** The emitter is on while a measurement is reading frames,
+   and at no other time. The daemon forces it off once no frame has been
+   requested for the idle limit, default **2 seconds**, regardless of
+   pipeline state: an open capture kept warm, a frame pull that never
+   returns, a consumer that stalled. This is a safety property, not only a
+   cleanliness one: nobody can see that an 850 nm emitter was left on.
+
+   A measurement that is reading frames has no time limit (owner decision,
+   issue #46). The duty cycle is the firmware's: on the reference hardware
+   the emitter strobes per frame, lit and dark alternating, for as long as
+   the control is on. Until #46 the daemon also cut every on-window after
+   2 seconds of on-time and re-opened it 300 ms later; each cut cost the
+   camera a stream blackout and an auto-exposure restart. Neither limit was
+   ever derived from an exposure standard — this project holds no
+   radiometric data for any emitter.
 3. **Unit teardown.** The systemd unit carries `ExecStopPost=` invoking an
    emitter-off command, so stop and crash paths both clear it.
 4. **Start-up reconciliation.** On start, the daemon forces the emitter off
@@ -1235,6 +1246,55 @@ PAD vetoes and match failures are **deliberately indistinguishable to the user**
 so the system does not tell an attacker which signal caught them. The journal
 records the true reason.
 
+**One caller is told more (issue #51).** Nothing above leaves the daemon for a
+PAM client: not the similarity, not the threshold, not which check said no. A
+caller that can read the similarity as often as it likes can tune a
+presentation attack against it. The owner of a machine still wants to see how
+well recognition works on it, so the settings app can run a recognition test:
+`org.namtor.Test1.Recognize(uid) → (verdict, similarity, accept_from,
+liveness)` on the manager object runs one verification and says what came of
+it. The exception holds on these terms and no others:
+
+- **Unlocked callers, about themselves.** Answered to a connection that has
+  unlocked the manager (§9.1), about its own uid; root may name any uid. This
+  is stricter than the rest of the manager, where an unlocked caller may act
+  for any user. Everybody else is answered `org.namtor.Error.Challenge` or
+  `Denied`. A peer on the PAM socket cannot ask at all: the socket's protocol
+  has no such request. Whoever holds an administrator password does not need
+  an oracle to get in.
+- **This much and no more.** `verdict` is `match`, `no_match`, `no_face` or
+  `no_profile`. `similarity` and `accept_from` are whole percentages: the
+  engine's score for the frame pair that decided the attempt and the
+  threshold it was held against, times 100, clamped to 0–100. `liveness` is
+  `passed`, `failed` or `not_checked`. Not the gate that fired, not its
+  value, not the engine's reason string. A face that fails a liveness check
+  is reported with a similarity of 0, the cross-sensor check that runs after
+  matching included: how close it came is not said.
+- **A similarity, not a probability.** The number says how close two faces
+  are, not how sure anybody is. The settings app calls it a similarity and
+  nothing else.
+- **A reply, never a signal.** `Test1` has one method and must not grow a
+  signal, for the reason `Preview1` must not. It is an interface of its own;
+  `org.namtor.Manager`, `Manager2` and `Manager3` are frozen and still carry
+  no score.
+- **Not an authentication.** It grants nothing, and it neither reads nor
+  writes the failure backoff (§8.5): a failed test does not count towards the
+  lockout, a locked-out user can still run one, and passing one clears
+  nothing.
+- **The same verification.** The test runs on the verify engine that serves
+  PAM, the one instance, with the same capture factory, emitter handling,
+  threshold and liveness checks, so its verdict is the one a login would have
+  reached at that moment.
+- **Bounded.** One attempt, with the PAM verify timeout. The capture is closed
+  and the emitter dark again on every way out. A camera that an
+  authentication or an enrollment holds, or another program, is
+  `org.namtor.Error.CameraBusy` at once: a test does not wait its turn. While
+  a test runs, an enrollment or a second test that is started gets the same
+  answer, and a PAM request waits for the test, which is at most those
+  seconds.
+- **Audited.** One journal line per test, at `info`: caller uid, target uid,
+  verdict (§8.6). The similarity is not logged.
+
 ### 8.4 Instant fallback
 
 Howdy is widely disliked for blocking the password prompt while it stares at the
@@ -1256,6 +1316,10 @@ Successful password authentication clears the counter.
 Every attempt is journalled with uid, service, result, reason code, latency, and
 operating point. **No biometric data, no embeddings, no images are ever logged**,
 at any log level.
+
+A recognition test (§8.3) is not an attempt and is journalled as what it is:
+caller uid, target uid and verdict. The similarity it reports to its caller is
+not logged.
 
 ---
 
@@ -1288,8 +1352,68 @@ org.namtor.Settings
   Property: OperatingPoint, AgingEnabled, FusionEnabled, PerServicePolicy
 ```
 
-polkit actions: `org.namtor.enroll-self`, `enroll-other`, `delete`, `configure`.
-`enroll-other` requires administrator authentication.
+**Who may change things (issue #43).** One polkit action,
+`org.namtor.manage`, administrator authentication. A client unlocks once —
+`org.namtor.Access1.Unlock()` on the manager object — and the daemon remembers
+that under the client's unique bus name until the client leaves the bus. The
+settings app unlocks when it starts, so the password dialog comes up once per
+window and not once per click. Until a client has unlocked, every method that
+changes something answers `org.namtor.Error.Challenge`: enrolling, deleting,
+renaming, enabling or disabling a profile, the caller's own included, and
+switching face authentication on or off for a PAM service. Reading is not
+restricted beyond what each method already limits to the caller's own data.
+
+- `Unlock` is the only call that can raise a dialog. Authorization of every
+  other method is a lookup in the daemon's memory.
+- root needs no unlock, so `sudo namtor-cli …` works with no agent to answer
+  a dialog. Peers on the PAM socket are never authorized for any of this.
+- The action carries `org.freedesktop.policykit.owner = unix-user:namtor`:
+  the daemon is not root, and polkit answers questions about another user's
+  process only for root and for the action's owner.
+- Earlier revisions declared four to six actions and let any process of the
+  logged-in user enroll a face for its own account with no authentication.
+
+**What picture leaves the daemon (issue #47).** One, to one client:
+`org.namtor.Preview1.GetFrame(session) → (width, height, pixels)` on the
+manager object hands the client that is enrolling a small picture of what the
+camera sees, so that the person in front of it can centre their face. Until
+#47 nothing of a frame left the daemon, and the wizard worked from
+percentages and a guidance word; a face cannot be centred from a word, and
+there was no way to tell whether the word was right. Everything else on the
+bus is as before: counters, percentages, labels. The exception holds on
+these terms and no others:
+
+- **Only the session's owner.** The picture is returned to the connection
+  that started the enrollment session, identified by its unique bus name,
+  which the bus daemon assigns and never reuses. That connection had to
+  unlock to start the session. Everybody else is answered
+  `org.namtor.Error.Denied`: another program of the same user, another user,
+  root on a connection of its own.
+- **Pulled, never pushed.** A method call with a reply addressed to the
+  caller. `Preview1` has no signal and must not grow one: progress signals
+  are broadcast on the system bus, where anybody may listen.
+- **Small and transient.** 8-bit grey, shrunk by a whole factor until neither
+  side is longer than 320 pixels (640×360 arrives as 320×180). A session holds
+  one such frame, in memory, overwritten by the next and zeroized when the
+  session stops capturing, is cancelled, commits or goes away. `0, 0, []` is
+  the answer while there is none. Nothing of it is written to disk or to the
+  journal, at any log level (§8.6).
+- **Lit frames only.** The preview is the frame enrollment is measuring, and
+  enrollment passes over the unlit half of the emitter strobe.
+- **An interface of its own.** `org.namtor.Manager`, `Manager2` and `Manager3`
+  are frozen and still carry no picture.
+
+What this does not do: it does not keep the picture from root. A process
+that can attach a monitor to the system bus, read the daemon's memory or open
+the camera itself sees more than the preview shows. The terms above are about
+who the daemon hands a picture to, which is the person it is a picture of.
+
+**What score leaves the daemon (issue #51).** One, to one kind of client:
+`org.namtor.Test1.Recognize(uid) → (verdict, similarity, accept_from,
+liveness)` on the manager object tells a client that has unlocked how similar
+its own user's face was in a test it asked for. Until #51 no similarity and no
+threshold left the daemon, and they still do not for anybody else. The terms
+are in §8.3, beside the rule they are an exception to.
 
 ### 9.2 GNOME
 
@@ -1336,7 +1460,7 @@ Identical flow on both desktops:
 
 1. Device detection and status (with `namtor-probe` invocation offered if the
    device is unknown).
-2. Non-image framing guidance: a face-position outline and coarse guidance labels (from the daemon's Guidance enum) are shown during capture. No camera preview is displayed; no pixel data crosses the D-Bus boundary into any UI process.
+2. Framing guidance: coarse guidance labels (from the daemon's Guidance enum) and a face-position outline, shown during capture together with a small, mirrored camera preview and a line saying that the preview is only shown there and is not stored. The preview is the one piece of pixel data that crosses the D-Bus boundary, to the client that is enrolling and nobody else, on the terms of §9.1 (issue #47); it is on the capture page only, and the wizard keeps none of it once that page is left. Before #47 no camera preview was displayed and no pixel data crossed into any UI process.
 3. Guided pose capture — centre, then ±yaw, ±pitch, near, far.
 4. Optional glasses pass.
 5. Optional RGB pass for fusion, with an explicit note that the camera LED will light.

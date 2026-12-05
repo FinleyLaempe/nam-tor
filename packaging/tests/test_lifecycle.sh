@@ -437,6 +437,38 @@ else
     not_ok "post-remove leaves /var/lib/namtor/models behind"
 fi
 
+
+# --- (f2) an upgrade stops the running daemon --------------------------------
+#
+# Issue #60. A daemon left running across an upgrade is the old binary behind
+# the new settings app: the app then asks for an interface the old daemon
+# does not have. pre-upgrade stops the service together with its socket, and
+# post-upgrade brings the socket back, so the first client after the upgrade
+# starts the new daemon. systemctl is only called on a real root, so this is
+# checked on the script's text.
+
+echo "--- (f2) upgrade stops the daemon and re-arms the socket ---"
+
+phase_body() {
+    sed -n "/^$1() {/,/^}/p" "$LIFECYCLE"
+}
+
+if phase_body namtor_lc_phase_pre_upgrade | grep -q 'disable_daemon'; then
+    ok "pre-upgrade stops the daemon"
+else
+    not_ok "pre-upgrade leaves a running daemon in place"
+fi
+if phase_body disable_daemon | grep -qE 'systemctl .*--now .*namtor-daemon\.socket .*namtor-daemon\.service'; then
+    ok "stopping covers the service and its socket"
+else
+    not_ok "disable_daemon does not stop both namtor-daemon.socket and namtor-daemon.service"
+fi
+if phase_body namtor_lc_phase_post_upgrade | grep -q 'enable_socket'; then
+    ok "post-upgrade re-arms the socket"
+else
+    not_ok "post-upgrade does not bring the socket back"
+fi
+
 # --- (g) no nonexistent CLI -------------------------------------------------
 
 echo "--- (g) no nonexistent CLI references ---"
