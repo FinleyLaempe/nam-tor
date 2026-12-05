@@ -5,6 +5,11 @@
 //! 2D similarity transform (rotation + translation + uniform scale, no shear)
 //! and warp the input crop into a standardised 112×112 face crop for the
 //! embedding model.
+//!
+//! Until issue #54 the rotation was computed and then multiplied by zero, so
+//! the crop was scaled and shifted but never turned: a tilted head reached
+//! the embedder tilted. Embeddings made before and after that fix differ for
+//! any face that was not perfectly upright.
 
 use crate::detect::Landmarks;
 
@@ -51,45 +56,32 @@ fn compute_similarity_transform(
         dst_demean[i] = (dst[i].0 - dst_mean.0, dst[i].1 - dst_mean.1);
     }
 
-    let mut a = [[0.0f32; 2]; 2];
-    let mut b = [[0.0f32; 2]; 2];
+    // Least-squares similarity in two dimensions. With the points centred,
+    // `dot` and `cross` are the sums of the dot and cross products of each
+    // source point with its target: together they are the rotation (as a
+    // vector of length `norm`), and `norm` over the source's spread is the
+    // scale. A reflection cannot come out of this, which is right: a face is
+    // never mirrored into place.
+    let mut dot = 0.0f32;
+    let mut cross = 0.0f32;
+    let mut src_spread = 0.0f32;
     for i in 0..5 {
-        a[0][0] += src_demean[i].0 * dst_demean[i].0;
-        a[0][1] += src_demean[i].0 * dst_demean[i].1;
-        a[1][0] += src_demean[i].1 * dst_demean[i].0;
-        a[1][1] += src_demean[i].1 * dst_demean[i].1;
-        b[0][0] += src_demean[i].0 * src_demean[i].0;
-        b[1][1] += src_demean[i].1 * src_demean[i].1;
+        let (sx, sy) = src_demean[i];
+        let (dx, dy) = dst_demean[i];
+        dot += sx * dx + sy * dy;
+        cross += sx * dy - sy * dx;
+        src_spread += sx * sx + sy * sy;
     }
+    let norm = dot.hypot(cross);
 
-    let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
-    let cos_r = if det.abs() > 1e-10 {
-        (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det.abs()
-    } else {
-        1.0
-    };
-    let sin_r = if det.abs() > 1e-10 {
-        (a[0][1] * a[1][0] + a[0][0] * a[1][1]) / det.abs() * 0.0
-    } else {
-        0.0
-    };
-
-    let src_var: f32 = src_demean
-        .iter()
-        .map(|p| p.0 * p.0 + p.1 * p.1)
-        .sum::<f32>()
-        / n;
-    let scale = if src_var > 1e-10 {
-        let cross: f32 = src_demean
-            .iter()
-            .zip(dst_demean.iter())
-            .map(|(s, d)| s.0 * d.0 + s.1 * d.1)
-            .sum::<f32>()
-            / n;
-        cross / src_var
-    } else {
-        1.0
-    };
+    // Landmarks that coincide, or that are not numbers, give nothing to fit:
+    // fall back to an unrotated, unscaled crop around their centre.
+    let (cos_r, sin_r, scale) =
+        if norm.is_finite() && src_spread.is_finite() && norm > 1e-6 && src_spread > 1e-6 {
+            (dot / norm, cross / norm, norm / src_spread)
+        } else {
+            (1.0, 0.0, 1.0)
+        };
 
     let rotation = sin_r.atan2(cos_r);
     let tx = dst_mean.0 - scale * (cos_r * src_mean.0 - sin_r * src_mean.1);
@@ -140,6 +132,99 @@ fn warp_crop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The template's landmarks as a camera would see them on a face that is
+    /// tilted by `degrees`, `scale` times as large and somewhere else in the
+    /// frame.
+    fn tilted(degrees: f32, scale: f32, shift: (f32, f32)) -> [(f32, f32); 5] {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let centre = (56.0, 72.0);
+        DST_POINTS.map(|(x, y)| {
+            let (dx, dy) = (x - centre.0, y - centre.1);
+            (
+                scale * (cos * dx - sin * dy) + shift.0,
+                scale * (sin * dx + cos * dy) + shift.1,
+            )
+        })
+    }
+
+    /// Where the transform puts a point of the frame in the crop.
+    fn applied(t: (f32, f32, f32, f32), p: (f32, f32)) -> (f32, f32) {
+        let (scale, rotation, tx, ty) = t;
+        let (sin, cos) = rotation.sin_cos();
+        (
+            scale * (cos * p.0 - sin * p.1) + tx,
+            scale * (sin * p.0 + cos * p.1) + ty,
+        )
+    }
+
+    /// Issue #54. The transform is meant to be a similarity: scale, shift
+    /// and rotation. The rotation's sine was multiplied by zero, so a tilted
+    /// face reached the embedder tilted, and shrunk by the cosine of the
+    /// angle on top. Roll on the reference camera in an ordinary scan:
+    /// -15 to +14 degrees.
+    #[test]
+    fn a_tilted_face_is_turned_upright() {
+        for degrees in [-25.0, -10.0, 0.0, 10.0, 25.0] {
+            let src = tilted(degrees, 1.7, (200.0, 90.0));
+            let t = compute_similarity_transform(&src, &DST_POINTS);
+            for (seen, want) in src.iter().zip(DST_POINTS.iter()) {
+                let got = applied(t, *seen);
+                assert!(
+                    (got.0 - want.0).abs() < 0.05 && (got.1 - want.1).abs() < 0.05,
+                    "at {degrees} degrees a landmark lands on {got:?}, not on {want:?}"
+                );
+            }
+        }
+    }
+
+    /// The same on pixels: a bright spot where the tilted face's right eye
+    /// is must come out where the template has the right eye.
+    #[test]
+    fn the_crop_of_a_tilted_face_has_its_eye_where_the_template_has_it() {
+        let (w, h) = (640u32, 360u32);
+        let src = tilted(20.0, 1.5, (300.0, 150.0));
+        let mut frame = vec![10u8; (w * h) as usize];
+        let (ex, ey) = (src[0].0.round() as i32, src[0].1.round() as i32);
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                frame[((ey + dy) as u32 * w + (ex + dx) as u32) as usize] = 250;
+            }
+        }
+        let landmarks = Landmarks {
+            right_eye: src[0],
+            left_eye: src[1],
+            nose: src[2],
+            right_mouth: src[3],
+            left_mouth: src[4],
+        };
+
+        let crop = align_face(&frame, w, h, &landmarks);
+
+        // Centre of the bright spot in the crop.
+        let (mut sum_x, mut sum_y, mut n) = (0.0f32, 0.0f32, 0.0f32);
+        for (i, _) in crop.iter().enumerate().filter(|(_, v)| **v == 250) {
+            sum_x += (i % 112) as f32;
+            sum_y += (i / 112) as f32;
+            n += 1.0;
+        }
+        assert!(n > 0.0, "the eye is not in the crop at all");
+        let (bx, by) = (sum_x / n, sum_y / n);
+        assert!(
+            (bx - DST_POINTS[0].0).abs() < 2.0 && (by - DST_POINTS[0].1).abs() < 2.0,
+            "the eye is at ({bx:.1}, {by:.1}) in the crop, the template has it at {:?}",
+            DST_POINTS[0]
+        );
+    }
+
+    /// Landmarks that all coincide give nothing to fit; the transform must
+    /// still be finite, and the crop black rather than garbage.
+    #[test]
+    fn coincident_landmarks_do_not_produce_nan() {
+        let src = [(50.0, 50.0); 5];
+        let (scale, rotation, tx, ty) = compute_similarity_transform(&src, &DST_POINTS);
+        assert!(scale.is_finite() && rotation.is_finite() && tx.is_finite() && ty.is_finite());
+    }
 
     #[test]
     fn align_produces_112x112() {
