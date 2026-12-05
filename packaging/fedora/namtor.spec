@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -395,6 +395,11 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Sat Dec 05 2026 Nam-tor Project <namtor@example.invalid> - 0.4.1-1
+- Face recognition reads the profiles the settings app saves: in 0.4.0 no
+  face enrolled through the app could be recognised, by the recognition
+  test or by a login. Profiles switched off are no longer compared with.
+
 * Sat Dec 05 2026 Nam-tor Project <namtor@example.invalid> - 0.4.0-1
 - The settings app starts the daemon itself and unlocks it once, with an
   administrator password; one polkit action replaces six.
