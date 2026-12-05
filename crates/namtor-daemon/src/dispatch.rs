@@ -536,7 +536,18 @@ impl<S: WorkerSupervisor + Send, C: Clock + Send, V: VerifyRunner> RecognitionTe
             internal_reason = detail.outcome.reason.as_deref().unwrap_or(""),
             "recognition test outcome"
         );
-        outcome_of(&detail)
+        let told = outcome_of(&detail);
+        if told.is_err() {
+            // The caller is told one of four words; the journal gets the
+            // engine's own reason, which names a fault and nothing about a
+            // face (issue #74).
+            tracing::warn!(
+                target_uid,
+                reason = detail.outcome.reason.as_deref().unwrap_or(""),
+                "recognition test could not be completed"
+            );
+        }
+        told
     }
 }
 
@@ -1521,6 +1532,64 @@ mod tests {
         let outcome = no_profile.disp.test_recognition(1000).expect("a verdict");
         assert_eq!(outcome.verdict, TestVerdict::NoProfile);
         assert_eq!(outcome.liveness, TestLiveness::NotChecked);
+    }
+
+    /// Issue #74. A test that could not be completed left `verdict="failed"`
+    /// in the journal and nothing more at the level the daemon runs at, so a
+    /// store that would not read and a camera that delivered nothing looked
+    /// the same. The engine's reason is logged with it, as a warning. It
+    /// names a fault, never a face or a score.
+    #[test]
+    fn a_test_that_could_not_be_completed_warns_with_the_engines_reason() {
+        let rig = rig(VerifyOutcome::unavailable("store error"), None);
+        let mut result = None;
+
+        let events = crate::log_capture::logged(|| result = Some(rig.disp.test_recognition(1000)));
+
+        assert!(
+            matches!(result, Some(Err(RecognitionTestError::Failed))),
+            "the caller is told no more than before"
+        );
+        let warned: Vec<_> = events
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warned.len(), 1, "{events:?}");
+        assert!(
+            warned[0].fields.contains("reason=store error"),
+            "{:?}",
+            warned[0]
+        );
+        assert!(
+            warned[0].fields.contains("target_uid=1000"),
+            "{:?}",
+            warned[0]
+        );
+    }
+
+    /// A verdict, a refusal included, is not a fault: a test that reached
+    /// one warns about nothing.
+    #[test]
+    fn a_test_that_reached_a_verdict_warns_about_nothing() {
+        for (outcome, similarity) in [
+            (VerifyOutcome::match_(0.71), Some(0.71)),
+            (VerifyOutcome::no_match("below threshold"), Some(0.22)),
+            (VerifyOutcome::no_match("pad veto: learned"), None),
+            (VerifyOutcome::no_match("no face"), None),
+            (VerifyOutcome::no_match("no enrollment"), None),
+        ] {
+            let said = format!("{outcome:?}");
+            let rig = rig(outcome, similarity);
+
+            let events = crate::log_capture::logged(|| {
+                let _ = rig.disp.test_recognition(1000);
+            });
+
+            assert!(
+                events.iter().all(|e| e.level != tracing::Level::WARN),
+                "{said}: {events:?}"
+            );
+        }
     }
 
     /// A test has to predict a login, so it goes through the engine a login

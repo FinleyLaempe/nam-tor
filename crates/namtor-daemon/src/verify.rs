@@ -491,23 +491,46 @@ impl VerifyEngine {
             threshold,
         };
 
-        // 1. Load the user's enrolled templates.
-        let record = match self.store.load(target_uid) {
-            Ok(r) => r,
-            Err(StoreError::NotFound(_)) => {
-                return detail(VerifyOutcome::no_match("no enrollment"), None)
-            }
+        // 1. The user's enrolled templates: those of every enabled profile.
+        //
+        // Read as the profile container the manager saves into (issue #74).
+        // `load` read the file as the single record of the first releases,
+        // which a container is not, so every attempt for a face enrolled
+        // through the settings app or `namtor-cli enroll` ended as a store
+        // error. `list_profiles` reads both, a single record as one enabled
+        // profile. A user with no file has no profiles.
+        let profiles = match self.store.list_profiles(target_uid) {
+            Ok(profiles) => profiles,
             Err(_) => return detail(VerifyOutcome::unavailable("store error"), None),
         };
-
-        if record.templates.is_empty() {
+        let enabled: Vec<&namtor_store::ProfileEntry> =
+            profiles.iter().filter(|p| p.profile.enabled).collect();
+        if enabled.is_empty() {
+            // Nothing enrolled, or every profile switched off: nothing to
+            // compare with either way.
+            return detail(VerifyOutcome::no_match("no enrollment"), None);
+        }
+        let mut templates: Vec<namtor_store::Template> = enabled
+            .iter()
+            .flat_map(|p| p.templates.iter().cloned())
+            .collect();
+        if templates.is_empty() {
             return detail(VerifyOutcome::no_match("empty enrollment"), None);
         }
-        trace.templates = record.templates.len();
+        for t in &mut templates {
+            t.lock_memory();
+        }
+        trace.templates = templates.len();
+        // A profile carries no z-norm parameters, and no release has ever
+        // written any into a record: matching uses the global threshold.
+        let (znorm_mean, znorm_std): (Option<f32>, Option<f32>) = (None, None);
+        // The extrinsics of the first enabled profile that has them. Only a
+        // two-sensor enrollment fits them, and none ships yet.
+        let profile_extrinsics = enabled.iter().find_map(|p| p.profile.extrinsics.as_ref());
 
         // 2. Build fusion engine from enrollment extrinsics if present.
         let fusion_engine = self.fusion.clone().or_else(|| {
-            record.meta.extrinsics.as_ref().map(|ext| {
+            profile_extrinsics.map(|ext| {
                 let transform = EnrollmentTransform::from(ext);
                 FusionEngine::new(crate::fusion::FusionConfig {
                     enrollment_transform: Some(transform.clone()),
@@ -575,9 +598,9 @@ impl VerifyEngine {
                 let outcome = self.verify_pair(
                     on,
                     off,
-                    &record.templates,
-                    &record.meta.znorm_mean,
-                    &record.meta.znorm_std,
+                    &templates,
+                    &znorm_mean,
+                    &znorm_std,
                     fusion_ctx,
                     &mut similarity,
                     &mut measured,
@@ -1984,6 +2007,115 @@ mod trace_tests {
         let mut source = Failing::for_the_first(0, pair(dark()));
 
         assert_eq!(attempt(&mut engine, &mut source).verdict, Verdict::NoMatch);
+    }
+
+    /// Issue #74. The settings app and `namtor-cli enroll` save what they
+    /// enrolled with `create_profile`, into the user's profile container.
+    /// The engine read that file as the single record of the first releases,
+    /// could not parse it, and ended every attempt as
+    /// `Unavailable("store error")`: a face enrolled through the app could
+    /// never be recognised, by the recognition test or by a login.
+    #[test]
+    fn a_profile_saved_the_way_the_settings_app_saves_it_is_matched() {
+        let (mut engine, _dir) = engine_with_profiles(Some(a_face()), &[(probe(), true)]);
+
+        let (detail, _) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::Match,
+            "{:?}",
+            detail.outcome
+        );
+    }
+
+    /// Every enabled profile of the user is compared with, not only the
+    /// first: the second profile is the one that matches here.
+    #[test]
+    fn the_templates_of_every_enabled_profile_are_compared_with() {
+        let (mut engine, _dir) =
+            engine_with_profiles(Some(a_face()), &[(a_stranger(), true), (probe(), true)]);
+
+        let (detail, _) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::Match,
+            "{:?}",
+            detail.outcome
+        );
+    }
+
+    /// A profile switched off in the settings app does not log anybody in.
+    #[test]
+    fn a_disabled_profile_is_not_compared_with() {
+        let (mut engine, _dir) =
+            engine_with_profiles(Some(a_face()), &[(probe(), false), (a_stranger(), true)]);
+
+        let (detail, _) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::NoMatch,
+            "{:?}",
+            detail.outcome
+        );
+        assert_eq!(detail.outcome.reason.as_deref(), Some("below threshold"));
+    }
+
+    /// With every profile switched off there is nothing to compare with,
+    /// which is what "no enrollment" says; the camera's frames are not
+    /// looked at.
+    #[test]
+    fn a_user_whose_profiles_are_all_disabled_has_no_enrollment() {
+        let (mut engine, _dir) = engine_with_profiles(Some(a_face()), &[(probe(), false)]);
+
+        let (detail, _) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::NoMatch,
+            "{:?}",
+            detail.outcome
+        );
+        assert_eq!(detail.outcome.reason.as_deref(), Some("no enrollment"));
+    }
+
+    /// An engine whose detector sees `sees` and whose store holds one
+    /// profile of [`UID`] per entry of `profiles` (its one template, and
+    /// whether it is enabled), saved as the manager saves a scan.
+    fn engine_with_profiles(
+        sees: Option<Detection>,
+        profiles: &[(Vec<f32>, bool)],
+    ) -> (VerifyEngine, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("a temporary store");
+        let key_path = dir.path().join("key");
+        let mut selector = namtor_store::crypto::BackendSelector::file()
+            .with_root_secret_path(dir.path().join("root_secret"));
+        let store = TemplateStore::open_with_selector(dir.path(), &key_path, &mut selector)
+            .expect("open the temporary store");
+        for (n, (vector, enabled)) in profiles.iter().enumerate() {
+            let record = namtor_store::ProfileRecord {
+                profile_id: namtor_store::ProfileId(format!("profile-{n:08x}")),
+                display_name: format!("profile {n}"),
+                enabled: *enabled,
+                uid: UID,
+                model_id: "sface_2021dec".into(),
+                created_at_us: 0,
+                schema_version: 1,
+                last_used_us: 0,
+                extrinsics: None,
+            };
+            let template = Template {
+                vector: vector.clone(),
+                quality: 1.0,
+                is_anchor: true,
+            };
+            store
+                .create_profile(UID, record, vec![template])
+                .expect("save the profile");
+        }
+        (VerifyEngine::from_parts(Box::new(Sees(sees)), store), dir)
     }
 
     /// An engine whose detector sees `sees` and whose store holds `enrolled`

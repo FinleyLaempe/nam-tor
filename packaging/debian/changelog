@@ -1,3 +1,13 @@
+namtor (0.4.1-1) unstable; urgency=high
+
+  * Face recognition reads the profiles the settings app saves. In 0.4.0
+    no face enrolled through the app or namtor-cli enroll could be
+    recognised, by the recognition test or by a login.
+  * Profiles switched off in the settings app are no longer compared with.
+  * A recognition test that cannot reach a verdict says why in the journal.
+
+ -- Nam-tor Project <namtor@example.invalid>  Sat, 05 Dec 2026 17:30:00 +0100
+
 namtor (0.4.0-1) unstable; urgency=medium
 
   * The settings app reaches the daemon after an install or a reboot: it
