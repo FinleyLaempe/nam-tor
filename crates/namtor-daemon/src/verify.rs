@@ -702,7 +702,9 @@ impl VerifyEngine {
 
         if let Some(ref backend) = self.learned_pad {
             if !self.veto_policy.learned_disabled {
-                let learned = match backend.infer(&d, w, h) {
+                // The square around the face, not the whole frame (#77).
+                let (around, side) = square_around(&d, w, h, face_bbox, LEARNED_PAD_CROP_SCALE);
+                let learned = match backend.infer(&around, side, side) {
                     Ok(r) => r,
                     Err(_) => return VerifyOutcome::unavailable("learned pad failed"),
                 };
@@ -846,6 +848,49 @@ fn trace_attempt(target_uid: u32, detail: &VerifyDetail, went: &AttemptTrace, to
         elapsed_ms = took.as_millis() as u64,
         "verify attempt decided"
     );
+}
+
+/// How much around the face the learned liveness model is shown: a square
+/// this many times the longer side of the face box. 2.7 is the scale of the
+/// method the model derives from (Silent-Face's MiniFASNetV2 crop); it is a
+/// property of the model, not of a camera (#77).
+const LEARNED_PAD_CROP_SCALE: f32 = 2.7;
+
+/// The square of `d` (`w` by `h`) centred on the face box `face`, `scale`
+/// times the box's longer side, and that side. Whatever of it lies outside
+/// the frame is dark (0).
+fn square_around(
+    d: &[f32],
+    w: u32,
+    h: u32,
+    face: (u32, u32, u32, u32),
+    scale: f32,
+) -> (Vec<f32>, u32) {
+    let (x, y, fw, fh) = face;
+    // A face box lies inside the frame, so this is at most `scale` times the
+    // frame's longer side.
+    let side = (f64::from(fw.max(fh)) * f64::from(scale)).round().max(1.0) as u32;
+    let half = i64::from(side / 2);
+    let left = i64::from(x) + i64::from(fw / 2) - half;
+    let top = i64::from(y) + i64::from(fh / 2) - half;
+    let (w, h) = (i64::from(w), i64::from(h));
+    let mut out = vec![0.0f32; (side as usize) * (side as usize)];
+    for row in 0..i64::from(side) {
+        let fy = top + row;
+        if !(0..h).contains(&fy) {
+            continue;
+        }
+        for col in 0..i64::from(side) {
+            let fx = left + col;
+            if !(0..w).contains(&fx) {
+                continue;
+            }
+            if let Some(&v) = d.get((fy * w + fx) as usize) {
+                out[(row * i64::from(side) + col) as usize] = v;
+            }
+        }
+    }
+    (out, side)
 }
 
 fn illuminated_first<'a>(first: &'a Frame, second: &'a Frame) -> (&'a Frame, &'a Frame) {
@@ -2007,6 +2052,63 @@ mod trace_tests {
         let mut source = Failing::for_the_first(0, pair(dark()));
 
         assert_eq!(attempt(&mut engine, &mut source).verdict, Verdict::NoMatch);
+    }
+
+    /// What the learned model was shown, call by call: the image, its width
+    /// and its height. It always answers "live".
+    type Looks = std::sync::Arc<std::sync::Mutex<Vec<(Vec<f32>, u32, u32)>>>;
+    struct Shown(Looks);
+
+    impl LearnedPadBackend for Shown {
+        fn load(_: &std::path::Path) -> Result<Self, namtor_worker::learned_pad::LearnedPadError> {
+            Ok(Self(Default::default()))
+        }
+        fn infer(
+            &self,
+            image: &[f32],
+            w: u32,
+            h: u32,
+        ) -> Result<PadResult, namtor_worker::learned_pad::LearnedPadError> {
+            self.0.lock().expect("record").push((image.to_vec(), w, h));
+            Ok(PadResult::from_probability(0.95, 0.7, 0.3))
+        }
+    }
+
+    /// Issue #77, owner's decision of 2026-12-05. The learned liveness model
+    /// was handed the whole frame, shrunk to its 80 by 80 input, in which a
+    /// face at arm's length is a small patch away from the middle; on the
+    /// reference camera it called the genuine owner a spoof in 134 of 152
+    /// pairs. The method it derives from judges a square around the face. It
+    /// is now shown a square 2.7 times the longer side of the face box,
+    /// centred on the box, with what lies outside the frame dark.
+    #[test]
+    fn the_learned_model_is_shown_a_square_around_the_face_not_the_whole_frame() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (engine, _dir) = engine(Some(a_face()), probe());
+        let mut engine = engine.with_learned_pad(Box::new(Shown(std::sync::Arc::clone(&seen))));
+
+        let (detail, _) = verify(&mut engine, pair(dark()));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::Match,
+            "{:?}",
+            detail.outcome
+        );
+        let seen = seen.lock().expect("record");
+        assert_eq!(seen.len(), 1, "one pair, one look");
+        let (image, w, h) = &seen[0];
+        // The face box is 80 by 80 at (40, 20): 2.7 times 80 is 216, and the
+        // square is centred on the box's middle, (80, 60).
+        assert_eq!((*w, *h), (216, 216));
+        assert_eq!(image.len(), 216 * 216);
+        let middle = image[108 * 216 + 108];
+        let nose = f32::from(lit()[60 * W as usize + 80]);
+        assert!((middle - nose).abs() < 1e-3, "middle {middle}, nose {nose}");
+        // Its corner lies at (-28, -48), outside the frame: dark.
+        assert_eq!(image[0], 0.0);
+        // Its right edge is at x = 188, past the frame's 160: dark there too.
+        assert_eq!(image[108 * 216 + 215], 0.0);
     }
 
     /// Issue #74. The settings app and `namtor-cli enroll` save what they
