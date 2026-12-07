@@ -323,7 +323,7 @@ pub fn redact_sha256_colon(digest: &[u8]) -> String {
 pub struct ModelState {
     pub yunet: ModelStatus,
     pub sface: ModelStatus,
-    pub minifasnet: ModelStatus,
+    pub flir: ModelStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,7 +336,7 @@ impl ModelState {
     pub fn all_present(&self) -> bool {
         matches!(self.yunet, ModelStatus::Present)
             && matches!(self.sface, ModelStatus::Present)
-            && matches!(self.minifasnet, ModelStatus::Present)
+            && matches!(self.flir, ModelStatus::Present)
     }
 
     pub fn missing_names(&self) -> Vec<&'static str> {
@@ -347,8 +347,8 @@ impl ModelState {
         if matches!(self.sface, ModelStatus::Missing) {
             missing.push("sface");
         }
-        if matches!(self.minifasnet, ModelStatus::Missing) {
-            missing.push("minifasnet");
+        if matches!(self.flir, ModelStatus::Missing) {
+            missing.push("flir");
         }
         missing
     }
@@ -378,7 +378,7 @@ pub fn detect_model_state(models_dir: &Path) -> ModelState {
     ModelState {
         yunet: check("yunet_2023mar"),
         sface: check("sface_2021dec"),
-        minifasnet: check("minifasnet_pad"),
+        flir: check("flir_liveness"),
     }
 }
 
@@ -701,7 +701,7 @@ mod tests {
         fs::create_dir_all(&models).unwrap();
         fs::write(models.join("yunet_2023mar.onnx"), b"x").unwrap();
         fs::write(models.join("sface_2021dec.onnx"), b"x").unwrap();
-        fs::write(models.join("minifasnet_pad.onnx"), b"x").unwrap();
+        fs::write(models.join("flir_liveness.onnx"), b"x").unwrap();
         let state = detect_model_state(&models);
         assert!(state.all_present());
         assert_eq!(format!("{state}"), "all present");
@@ -715,8 +715,8 @@ mod tests {
         fs::write(models.join("yunet_2023mar.onnx"), b"x").unwrap();
         let state = detect_model_state(&models);
         assert!(!state.all_present());
-        assert_eq!(state.missing_names(), vec!["sface", "minifasnet"]);
-        assert!(format!("{state}").contains("missing: sface, minifasnet"));
+        assert_eq!(state.missing_names(), vec!["sface", "flir"]);
+        assert!(format!("{state}").contains("missing: sface, flir"));
     }
 
     #[test]

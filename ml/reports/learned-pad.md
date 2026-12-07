@@ -1,5 +1,11 @@
 # Learned Differential PAD — Task 22 Report
 
+> **Superseded in 0.5.0 (#82).** The self-trained `minifasnet_pad` described
+> here is no longer shipped: trained on synthetic differentials only, it
+> rejected real faces on real cameras (#77). The shipped liveness model is
+> FLIR, see [flir-liveness.md](flir-liveness.md). This report is kept as the
+> record of the earlier model.
+
 Spec §6.4 + §10.3 + §6.6. Two-stage presentation-attack detection: analytic
 gates first (physics-based, in `namtor-pad`), learned MiniFASNet second
 (trained on strobe differentials `D = On − Off`). Both stages are **vetoes**;

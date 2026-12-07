@@ -15,12 +15,12 @@
 #
 #   models/yunet_2023mar.onnx          — face detector weights (MIT)
 #   models/sface_2021dec.onnx          — face embedding weights (Apache-2.0)
-#   models/minifasnet_pad.onnx         — strobe-differential PAD (self-trained)
+#   models/flir_liveness.onnx          — IR face liveness, FLIR (MIT, Alibaba)
 #   licences/MIT.txt                   — canonical MIT text
 #   licences/APACHE-2.0.txt            — canonical Apache-2.0 text
 #   licences/yunet_2023mar.LICENSE     — YuNet model-specific MIT (Shiqi Yu)
 #   licences/sface_2021dec.LICENSE     — SFace model-specific Apache-2.0
-#   licences/minifasnet_pad.NOTICE     — MiniFASNet self-trained provenance
+#   licences/flir_liveness.LICENSE     — FLIR MIT text with its provenance
 #   PROVENANCE.txt                     — upstream commit, source URLs,
 #                                        source-availability statement,
 #                                        fixed epoch declaration
@@ -35,7 +35,7 @@
 #   packaging/build-model-archive.sh --verify ARCHIVE [SRCDIR]
 #
 #   --out        output directory (default: SRCDIR).
-#   --version    archive version tag (default: 0.1.0).
+#   --version    archive version tag (default: 0.2.0).
 #   --verify     verify an existing archive: recompute every hash in
 #                MANIFEST.json, check the .sha256 sidecar (if present),
 #                and check each model hash against model-manifest.toml.
@@ -53,7 +53,7 @@
 set -euo pipefail
 
 out_dir=""
-version="0.1.0"
+version="0.2.0"
 verify_mode=0
 verify_archive=""
 
@@ -147,14 +147,14 @@ archive_path="$out_dir/$archive_name"
 declare -a model_files=(
     "$models_dir/yunet_2023mar.onnx"
     "$models_dir/sface_2021dec.onnx"
-    "$models_dir/minifasnet_pad.onnx"
+    "$models_dir/flir_liveness.onnx"
 )
 declare -a licence_files=(
     "$licences_dir/MIT.txt"
     "$licences_dir/APACHE-2.0.txt"
     "$licences_dir/yunet_2023mar.LICENSE"
     "$licences_dir/sface_2021dec.LICENSE"
-    "$licences_dir/minifasnet_pad.NOTICE"
+    "$licences_dir/flir_liveness.LICENSE"
 )
 for f in "${model_files[@]}" "${licence_files[@]}"; do
     [[ -f "$f" ]] || { echo "error: required source file missing: $f" >&2; exit 3; }
@@ -210,9 +210,9 @@ yunet_2023mar:
 sface_2021dec:
   upstream_url = https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
   licence      = Apache-2.0 (packaging/licences/sface_2021dec.LICENSE)
-minifasnet_pad:
-  upstream_url = self-trained on physics-based synthetic strobe-differential data
-  licence      = Apache-2.0 (packaging/licences/minifasnet_pad.NOTICE)
+flir_liveness:
+  upstream_url = https://modelscope.cn/api/v1/models/damo/cv_manual_face-liveness_flir/repo?Revision=2553744d053a9b2046421e1e7b7e9acac18cace6&FilePath=model.onnx
+  licence      = MIT (packaging/licences/flir_liveness.LICENSE)
 
 [offline build contract]
 No network access is required to install or run Nam-tor from this archive.
@@ -236,7 +236,7 @@ for root, _, names in os.walk(stage):
         h = hashlib.sha256(open(full, "rb").read()).hexdigest()
         files[rel] = {"sha256": h}
 doc = {
-    "archive_version": os.environ.get("NAMTOR_ARCHIVE_VERSION", "0.1.0"),
+    "archive_version": os.environ.get("NAMTOR_ARCHIVE_VERSION", "0.2.0"),
     "files": dict(sorted(files.items())),
 }
 with open(os.path.join(stage, "MANIFEST.json"), "w") as f:

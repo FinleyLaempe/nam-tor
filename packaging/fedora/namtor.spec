@@ -50,7 +50,7 @@
 # install time. The archive is MANDATORY: %prep verifies its MANIFEST.json
 # + sha256 sidecar + per-model hashes against model-manifest.toml before
 # any compilation. Weights carry their own permissive licences (YuNet=MIT,
-# SFace=Apache-2.0, MiniFASNet=Apache-2.0 self-trained) and are
+# SFace=Apache-2.0, FLIR liveness=MIT by Alibaba DAMO Academy) and are
 # redistributable. The licence notice texts under packaging/licences/ are
 # bundled into the core package via %license so operators can review every
 # upstream model licence offline.
@@ -58,13 +58,13 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
 # Combined SPDX expression: the Rust core is GPL-3.0-only; the bundled ONNX
-# models carry their own permissive licences (MIT for YuNet, Apache-2.0 for
-# SFace and the self-trained MiniFASNet PAD). The notice texts are shipped
+# models carry their own permissive licences (MIT for YuNet and the FLIR
+# liveness model, Apache-2.0 for SFace). The notice texts are shipped
 # under %_licensedir/%name/ via the %license directives in %%files.
 License:        GPL-3.0-only AND MIT AND Apache-2.0
 URL:            https://github.com/namtor/nam-tor
@@ -74,10 +74,11 @@ Source0:        %{url}/archive/refs/tags/v%{version}/%{name}-%{version}.tar.gz
 # packaging/build-model-archive.sh and updates the hash below. Repeated
 # builds produce an identical tarball (fixed epoch, sorted entries, gzip -n).
 # The model archive version is deliberately INDEPENDENT of %%{version}: the
-# ONNX weights are published once as a standing asset (models-v0.1.0) and are
+# ONNX weights are published once as a standing asset (models-v<ver>) and are
 # unchanged by a source-only release. Coupling them to %%{version} made the
 # first version bump look for an archive that does not and should not exist.
-%global modelver 0.1.0
+# 0.2.0 replaced the synthetic liveness model with FLIR (#82).
+%global modelver 0.2.0
 Source1:        %{url}/releases/download/models-v%{modelver}/namtor-models-%{modelver}.tar.gz
 # Source0 is verified by the release workflow via the GPG-signed checksums
 # file; Source1 is verified in %prep against model-manifest.toml.
@@ -252,7 +253,7 @@ archive="%{_sourcedir}/namtor-models-%{modelver}.tar.gz"
 mkdir -p "%{buildroot}/var/lib/namtor/models"
 tar -xzf "$archive" -C "%{buildroot}/var/lib/namtor/models" \
     --strip-components=1 models/yunet_2023mar.onnx \
-    models/sface_2021dec.onnx models/minifasnet_pad.onnx
+    models/sface_2021dec.onnx models/flir_liveness.onnx
 # Worker expects <root>/<id>/<quant>.onnx
 mkdir -p "%{buildroot}/var/lib/namtor/models/yunet_2023mar"
 ln -s ../yunet_2023mar.onnx "%{buildroot}/var/lib/namtor/models/yunet_2023mar/fp32.onnx"
@@ -275,7 +276,7 @@ echo '{"model_id":"sface_2021dec","licence_url":"https://www.apache.org/licenses
 %license packaging/licences/MIT.txt
 %license packaging/licences/yunet_2023mar.LICENSE
 %license packaging/licences/sface_2021dec.LICENSE
-%license packaging/licences/minifasnet_pad.NOTICE
+%license packaging/licences/flir_liveness.LICENSE
 %doc %{_defaultdocdir}/%{name}/README.md
 %doc %{_defaultdocdir}/%{name}/COPYING.md
 %doc %{_defaultdocdir}/%{name}/namtor.spdx.json
@@ -302,7 +303,7 @@ echo '{"model_id":"sface_2021dec","licence_url":"https://www.apache.org/licenses
 %dir /var/lib/namtor/models
 /var/lib/namtor/models/yunet_2023mar.onnx
 /var/lib/namtor/models/sface_2021dec.onnx
-/var/lib/namtor/models/minifasnet_pad.onnx
+/var/lib/namtor/models/flir_liveness.onnx
 /var/lib/namtor/models/yunet_2023mar
 /var/lib/namtor/models/sface_2021dec
 # Manual pages. Arch and Debian already shipped these; the Fedora %files
@@ -395,6 +396,12 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.0-1
+- Liveness: the learned check is now FLIR (Alibaba DAMO Academy, MIT),
+  trained on real infrared faces; it replaces the self-trained synthetic
+  model, which refused real faces. Model archive 0.2.0.
+- Printed-photo attacks are not yet measured on a real camera.
+
 * Sat Dec 05 2026 Nam-tor Project <namtor@example.invalid> - 0.4.1-1
 - Face recognition reads the profiles the settings app saves: in 0.4.0 no
   face enrolled through the app could be recognised, by the recognition

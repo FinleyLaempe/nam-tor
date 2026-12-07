@@ -220,6 +220,12 @@ pub fn outcome_of(detail: &VerifyDetail) -> Result<RecognitionOutcome, Recogniti
             "timeout" => Err(RecognitionTestError::NoFrames),
             _ => Ok(told(TestVerdict::NoMatch, 0, TestLiveness::NotChecked)),
         },
+        // The learned model left undecided on every pair: the engine fails
+        // closed. To the person testing that is liveness not confirmed, not
+        // a fault (#77). A login treats it as before.
+        Verdict::Unavailable if outcome.reason.as_deref() == Some("learned pad unavailable") => {
+            Ok(told(TestVerdict::NoMatch, 0, TestLiveness::Failed))
+        }
         Verdict::Unavailable | Verdict::Refused | Verdict::RateLimited => {
             Err(match failure_of(outcome) {
                 Some(FailureReason::CameraBusy) => RecognitionTestError::CameraBusy,
@@ -300,6 +306,19 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    /// The learned model left undecided on every pair it was shown: the
+    /// engine fails closed with "learned pad unavailable". For the person
+    /// testing that is a liveness check that did not pass, not a fault of
+    /// the daemon; it was reported as "could not be completed" (#77).
+    #[test]
+    fn a_learned_model_that_stayed_undecided_is_a_failed_liveness_check() {
+        let got = outcome_of(&detail(
+            VerifyOutcome::unavailable("learned pad unavailable"),
+            None,
+        ));
+        assert_eq!(got, Ok(told(TestVerdict::NoMatch, 0, TestLiveness::Failed)));
     }
 
     /// The cross-sensor check is a presentation-attack check too. It runs
@@ -413,7 +432,6 @@ mod tests {
             ("inference failed", RecognitionTestError::Failed),
             ("pad failed", RecognitionTestError::Failed),
             ("learned pad failed", RecognitionTestError::Failed),
-            ("learned pad unavailable", RecognitionTestError::Failed),
             ("store error", RecognitionTestError::Failed),
         ] {
             let got = outcome_of(&detail(VerifyOutcome::unavailable(reason), None));

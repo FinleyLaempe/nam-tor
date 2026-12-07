@@ -441,7 +441,7 @@ fn check_storage(cfg: &DiagnosticConfig) -> DiagnosticCheck {
 fn check_model(cfg: &DiagnosticConfig) -> DiagnosticCheck {
     let yunet = cfg.models_dir.join("yunet_2023mar.onnx");
     let sface = cfg.models_dir.join("sface_2021dec.onnx");
-    let pad = cfg.models_dir.join("minifasnet_pad.onnx");
+    let pad = cfg.models_dir.join("flir_liveness.onnx");
     let mut missing = Vec::new();
     if !yunet.exists() {
         missing.push("yunet");
@@ -450,7 +450,7 @@ fn check_model(cfg: &DiagnosticConfig) -> DiagnosticCheck {
         missing.push("sface");
     }
     if !pad.exists() {
-        missing.push("minifasnet");
+        missing.push("flir");
     }
     if missing.is_empty() {
         DiagnosticCheck::Ok {
@@ -1092,7 +1092,7 @@ mod tests {
         fs::create_dir_all(&quirks).unwrap();
         fs::write(models.join("yunet_2023mar.onnx"), b"x").unwrap();
         fs::write(models.join("sface_2021dec.onnx"), b"x").unwrap();
-        fs::write(models.join("minifasnet_pad.onnx"), b"x").unwrap();
+        fs::write(models.join("flir_liveness.onnx"), b"x").unwrap();
         fs::write(storage.join("dummy.sealed"), b"x").unwrap();
         fs::write(tmp.join("key"), b"x").unwrap();
         let src = concat!(

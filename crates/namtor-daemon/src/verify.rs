@@ -42,7 +42,8 @@ use namtor_proto::pam::Verdict;
 use namtor_recog::{normalize_score_scalar, RecognitionPipeline};
 use namtor_store::{StoreError, TemplateStore};
 use namtor_worker::learned_pad::{
-    evaluate, AnalyticResult, FinalVerdict, LearnedPadBackend, PadResult, VetoPolicy,
+    evaluate, face_crop, AnalyticResult, FinalVerdict, LearnedPadBackend, PadResult, VetoPolicy,
+    LEARNED_PAD_INPUT,
 };
 use namtor_worker::WorkerError;
 
@@ -702,7 +703,11 @@ impl VerifyEngine {
 
         if let Some(ref backend) = self.learned_pad {
             if !self.veto_policy.learned_disabled {
-                let learned = match backend.infer(&d, w, h) {
+                // The face in the lit frame, cut out as the model's own
+                // pipeline cuts it (#82).
+                let fb = &result.detection.box_;
+                let face = face_crop(&on.data, w, h, (fb.x, fb.y, fb.w, fb.h));
+                let learned = match backend.infer(&face, LEARNED_PAD_INPUT, LEARNED_PAD_INPUT) {
                     Ok(r) => r,
                     Err(_) => return VerifyOutcome::unavailable("learned pad failed"),
                 };
@@ -1629,8 +1634,9 @@ mod tests {
     fn matcher_threshold_unchanged_by_pad_integration() {
         assert_eq!(DEFAULT_MATCH_THRESHOLD, 0.45);
         let p = VetoPolicy::default();
-        assert_eq!(p.live_min, 0.7);
-        assert_eq!(p.spoof_max, 0.3);
+        // FLIR's thresholds (#82).
+        assert_eq!(p.live_min, 0.9);
+        assert_eq!(p.spoof_max, 0.5);
         assert_ne!(p.live_min, DEFAULT_MATCH_THRESHOLD);
         assert_ne!(p.spoof_max, DEFAULT_MATCH_THRESHOLD);
     }
@@ -2007,6 +2013,58 @@ mod trace_tests {
         let mut source = Failing::for_the_first(0, pair(dark()));
 
         assert_eq!(attempt(&mut engine, &mut source).verdict, Verdict::NoMatch);
+    }
+
+    /// What the learned model was shown, call by call: the image, its width
+    /// and its height. It always answers "live".
+    type Looks = std::sync::Arc<std::sync::Mutex<Vec<(Vec<f32>, u32, u32)>>>;
+    struct Shown(Looks);
+
+    impl LearnedPadBackend for Shown {
+        fn load(_: &std::path::Path) -> Result<Self, namtor_worker::learned_pad::LearnedPadError> {
+            Ok(Self(Default::default()))
+        }
+        fn infer(
+            &self,
+            image: &[f32],
+            w: u32,
+            h: u32,
+        ) -> Result<PadResult, namtor_worker::learned_pad::LearnedPadError> {
+            self.0.lock().expect("record").push((image.to_vec(), w, h));
+            Ok(PadResult::from_probability(0.95, 0.7, 0.3))
+        }
+    }
+
+    /// #82. The learned liveness model is FLIR. It judges the face in the
+    /// lit IR frame, cut out the way the pipeline it was trained for cuts it
+    /// ([`face_crop`]), not the strobe differential and not the whole frame.
+    #[test]
+    fn the_learned_model_is_shown_the_lit_face_as_its_pipeline_cuts_it() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (engine, _dir) = engine(Some(a_face()), probe());
+        let mut engine = engine.with_learned_pad(Box::new(Shown(std::sync::Arc::clone(&seen))));
+        // Some ambient light in the unlit frame, so that the differential
+        // and the lit frame differ everywhere.
+        let ambient = vec![20u8; (W * H) as usize];
+
+        let (detail, _) = verify(&mut engine, pair(ambient));
+
+        assert_eq!(
+            detail.outcome.verdict,
+            Verdict::Match,
+            "{:?}",
+            detail.outcome
+        );
+        let seen = seen.lock().expect("record");
+        assert_eq!(seen.len(), 1, "one pair, one look");
+        let (image, w, h) = &seen[0];
+        assert_eq!((*w, *h), (LEARNED_PAD_INPUT, LEARNED_PAD_INPUT));
+        let face = a_face().box_;
+        assert_eq!(
+            image,
+            &face_crop(&lit(), W, H, (face.x, face.y, face.w, face.h)),
+            "the lit frame's face crop"
+        );
     }
 
     /// Issue #74. The settings app and `namtor-cli enroll` save what they

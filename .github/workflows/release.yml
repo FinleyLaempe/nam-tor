@@ -32,7 +32,9 @@
 # gitignored and never committed (see AGENTS.md: "No model weights,
 # datasets, or biometric data committed"). The deterministic model
 # archive (packaging/build-model-archive.sh output) is instead hosted
-# as a standing release asset at tag `models-v0.1.0` and fetched by
+# as a standing release asset at tag `models-v<_modelver>` (the version
+# packaging/arch/PKGBUILD names; 0.2.0 since the FLIR liveness model, #82)
+# and fetched by
 # fixed URL + sha256 verification — see the "Create source tarball,
 # fetch model archive" step.
 #
@@ -188,7 +190,7 @@ jobs:
       # --- Create source tarball + model archive (needed by all distro builds) ---
       - name: Create source tarball, fetch model archive
         env:
-          NAMTOR_MODELS_SHA256: d5920792513eaa6f4728826dd9e3fe32586c18b48d8fe4ed76a03ae8ffc71416
+          NAMTOR_MODELS_SHA256: f6adbfb926e5f9898cb7059c3f33124ad8e0d3e9eb85473fa55a4fe078b1aa79
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
             cd "$GITHUB_WORKSPACE"
@@ -215,7 +217,7 @@ jobs:
             # The raw .onnx model weights are gitignored (never committed —
             # see AGENTS.md), so build-model-archive.sh cannot run inside
             # this checkout. The deterministic archive is instead hosted as
-            # a standing release asset (models-v0.1.0). This is a private
+            # a standing release asset (models-v$MODELVER). This is a private
             # repo, so the download needs auth: an unauthenticated request
             # gets a 404, because GitHub hides asset existence rather than
             # admitting to a 403.

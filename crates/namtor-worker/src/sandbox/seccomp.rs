@@ -42,7 +42,7 @@
 //! optimizations run at `Load` time (also pre-sandbox). The W^X filter
 //! therefore does not break the inference path for the measured models.
 //!
-//! The three production models (YuNet, SFace, MiniFASNet) are `#[ignore]`
+//! The three production models (YuNet, SFace, FLIR) are `#[ignore]`
 //! HW-gated and were not measured here. If a future ORT version or model
 //! requires `PROT_EXEC` during inference, the conditional allow rule will
 //! return EPERM and the failure will surface loudly via `WorkerRsp::Error` —

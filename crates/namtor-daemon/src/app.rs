@@ -116,7 +116,7 @@ extern "C" fn handle_signal(_sig: nix::libc::c_int) {
 /// manifest for and the roles it binds them to cannot drift apart.
 pub const MODEL_DETECTOR: &str = "yunet_2023mar";
 pub const MODEL_EMBEDDER: &str = "sface_2021dec";
-pub const MODEL_PAD: &str = "minifasnet_pad";
+pub const MODEL_PAD: &str = "flir_liveness";
 
 /// Take one validated model out of the set by id.
 ///
@@ -745,7 +745,7 @@ mod model_binding_tests {
 
     fn validated() -> HashMap<String, PathBuf> {
         [
-            (MODEL_PAD, "/models/minifasnet_pad.onnx"),
+            (MODEL_PAD, "/models/flir_liveness.onnx"),
             (MODEL_DETECTOR, "/models/yunet_2023mar.onnx"),
             (MODEL_EMBEDDER, "/models/sface_2021dec.onnx"),
         ]
@@ -770,7 +770,7 @@ mod model_binding_tests {
         );
         assert_eq!(
             take_model(&mut v, MODEL_PAD).unwrap(),
-            PathBuf::from("/models/minifasnet_pad.onnx")
+            PathBuf::from("/models/flir_liveness.onnx")
         );
         assert!(v.is_empty(), "left over: {v:?}");
     }

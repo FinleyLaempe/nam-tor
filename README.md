@@ -100,7 +100,7 @@ The package bundles three permissively-licensed ONNX models:
 |---|---|---|
 | YuNet 2023mar | Face detection (5-pt landmarks) | MIT |
 | SFace 2021dec | Face embedding (128-d) | Apache-2.0 |
-| MiniFASNet PAD | Strobe-differential liveness | Apache-2.0 (self-trained) |
+| FLIR (Alibaba DAMO Academy) | IR face liveness | MIT |
 
 Models are bundled in the package, not fetched at install time. No network access is needed. The daemon validates every model against [`packaging/model-manifest.toml`](packaging/model-manifest.toml) at startup (sha256, tensor contract, architecture, redistribution policy) and fails closed on any mismatch.
 

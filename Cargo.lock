@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "namtor"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-camera",
  "namtor-capture",
@@ -1543,7 +1543,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-camera"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-capture",
  "namtor-hwdb",
@@ -1558,7 +1558,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-capture"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "nix",
  "serde",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-cli"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "clap",
  "namtor-camera",
@@ -1595,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-client"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-proto",
  "serde",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-collect"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-capture",
  "namtor-pad",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-daemon"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "libc",
  "namtor-camera",
@@ -1652,7 +1652,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-eval"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-hwdb"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-uvc",
  "serde",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-layout"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -1682,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pad"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pam"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "libc",
  "namtor-daemon",
@@ -1705,7 +1705,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-pam-config"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "libc",
  "serde",
@@ -1716,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-probe"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "clap",
  "namtor-capture",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-proto"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-capture",
  "serde",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-recog"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-capture",
  "namtor-proto",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-store"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-ui"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "gettext",
  "gio",
@@ -1793,7 +1793,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-uvc"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "namtor-capture",
  "nix",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "namtor-worker"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
  "landlock",
  "libc",
@@ -2401,9 +2401,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

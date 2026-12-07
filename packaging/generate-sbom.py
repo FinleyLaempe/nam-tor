@@ -19,7 +19,7 @@ In addition to Cargo dependencies, the SBOM includes:
   worker, cli, emitter-off), pam_namtor.so (libnamtor_pam.so),
   and namtor-enroll-wizard when
   built. Each is a component with a sha256 hash.
-- **ONNX models** — yunet_2023mar, sface_2021dec, minifasnet_pad, read
+- **ONNX models** — yunet_2023mar, sface_2021dec, flir_liveness, read
   from ``packaging/model-manifest.toml``. Each carries its sha256,
   licence, upstream URL, and the Nam-tor git commit it was built from.
 
@@ -122,7 +122,8 @@ def _model_components(srcdir: str, manifest_models: list[dict]) -> list[dict]:
         upstream = _model_upstream_url(mid)
         out.append({
             "name": mid,
-            "version": "0.1.0",
+            # The model archive the weights ship in (models-v0.2.0).
+            "version": "0.2.0",
             "sha256": sha,
             "licence": licence_id,
             "licence_sha256": m.get("licence_sha256", ""),
@@ -140,6 +141,9 @@ def _model_licence_id(model: dict) -> str:
         return "MIT"
     if sha == "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30":
         return "Apache-2.0"
+    # packaging/licences/flir_liveness.LICENSE: MIT with the file's provenance.
+    if sha == "f55573c8f8fb46019cdc022f55873075ede45372a9bd2c2d5ba72fda467932c0":
+        return "MIT"
     return "NOASSERTION"
 
 
@@ -151,14 +155,17 @@ def _model_upstream_url(model_id: str) -> str:
         "sface_2021dec": "https://github.com/opencv/opencv_zoo/raw/main/"
                          "models/face_recognition_sface/"
                          "face_recognition_sface_2021dec.onnx",
-        "minifasnet_pad": "self-trained",
+        "flir_liveness": "https://modelscope.cn/api/v1/models/damo/"
+                         "cv_manual_face-liveness_flir/repo?Revision="
+                         "2553744d053a9b2046421e1e7b7e9acac18cace6"
+                         "&FilePath=model.onnx",
     }
     return urls.get(model_id, "NOASSERTION")
 
 
 def _model_card_ref(srcdir: str, model_id: str) -> str:
-    if model_id == "minifasnet_pad":
-        return "ml/reports/learned-pad.md"
+    if model_id == "flir_liveness":
+        return "ml/reports/flir-liveness.md"
     return ""
 
 

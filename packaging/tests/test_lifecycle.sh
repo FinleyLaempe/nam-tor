@@ -155,7 +155,7 @@ build_complete_root() {
     local m yunet sface mini
     yunet="$root/var/lib/namtor/models/yunet_2023mar.onnx"
     sface="$root/var/lib/namtor/models/sface_2021dec.onnx"
-    mini="$root/var/lib/namtor/models/minifasnet_pad.onnx"
+    mini="$root/var/lib/namtor/models/flir_liveness.onnx"
     printf 'yunet-fake-weights' >"$yunet"
     printf 'sface-fake-weights' >"$sface"
     printf 'mini-fake-weights' >"$mini"
@@ -164,7 +164,7 @@ build_complete_root() {
     ln -s ../sface_2021dec.onnx "$root/var/lib/namtor/models/sface_2021dec/fp32.onnx"
 
     build_fake_manifest "$root/usr/share/namtor/model-manifest.toml" \
-        yunet_2023mar "$yunet" sface_2021dec "$sface" minifasnet_pad "$mini"
+        yunet_2023mar "$yunet" sface_2021dec "$sface" flir_liveness "$mini"
 
     build_pam_edit_stub "$stub" "$log"
 }

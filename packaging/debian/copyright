@@ -40,9 +40,12 @@ Files: packaging/licences/APACHE-2.0.txt packaging/licences/sface_2021dec.LICENS
 Copyright: 2004 The Apache Software Foundation
 License: Apache-2.0
 
-Files: packaging/licences/minifasnet_pad.NOTICE
-Copyright: 2026 Nam-tor Project
-License: Apache-2.0
+Files: packaging/licences/flir_liveness.LICENSE
+Copyright: Alibaba, Inc. and its affiliates
+License: MIT
+Comment: Licence and provenance of the FLIR IR liveness model
+ (flir_liveness.onnx), published by Alibaba DAMO Academy on ModelScope
+ under the MIT License.
 
 License: Apache-2.0
  Licensed under the Apache License, Version 2.0 (the "License");

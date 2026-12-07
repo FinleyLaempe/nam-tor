@@ -6,18 +6,18 @@
 # Verifies:
 #   (a) all three ONNX models present in SBOM (CycloneDX + SPDX)
 #   (b) model sha256 in SBOM matches model-manifest.toml
-#   (c) licence IDs correct (yunet=MIT, sface=Apache-2.0, minifasnet=Apache-2.0)
+#   (c) licence IDs correct (yunet=MIT, sface=Apache-2.0, flir_liveness=MIT)
 #   (d) no host paths (/home/, /Users/, host://) in any output
 #   (e) deterministic — run generator twice, outputs byte-identical
 #   (f) missing model archive makes provenance refuse (exit 1)
 #   (g) provenance includes modelProvenance with all 3 models
-#   (h) MiniFASNet PAD model card exists and has required sections
+#   (h) FLIR liveness model card exists and has required sections
 set -euo pipefail
 
 SRCDIR="$(cd "$(dirname "$0")/../.." && pwd)"
 EVIDENCE="${SRCDIR}/docs/evidence/packaging"
 MANIFEST="${SRCDIR}/packaging/model-manifest.toml"
-MODEL_CARD="${SRCDIR}/ml/reports/learned-pad.md"
+MODEL_CARD="${SRCDIR}/ml/reports/flir-liveness.md"
 
 pass=0
 fail=0
@@ -62,7 +62,7 @@ names = sorted(c['name'] for c in models)
 print(' '.join(names))
 ")
 
-for mid in yunet_2023mar sface_2021dec minifasnet_pad; do
+for mid in yunet_2023mar sface_2021dec flir_liveness; do
     case "$cdx_models" in
         *"$mid"*) assert "CycloneDX has model $mid" true ;;
         *) assert "CycloneDX has model $mid" false ;;
@@ -76,12 +76,12 @@ spdx_models=$(python3 -c "
 import json
 d = json.load(open('${EVIDENCE}/namtor.spdx.json'))
 models = [p for p in d.get('packages', [])
-          if p['name'] in ('yunet_2023mar', 'sface_2021dec', 'minifasnet_pad')]
+          if p['name'] in ('yunet_2023mar', 'sface_2021dec', 'flir_liveness')]
 names = sorted(p['name'] for p in models)
 print(' '.join(names))
 ")
 
-for mid in yunet_2023mar sface_2021dec minifasnet_pad; do
+for mid in yunet_2023mar sface_2021dec flir_liveness; do
     case "$spdx_models" in
         *"$mid"*) assert "SPDX has model $mid" true ;;
         *) assert "SPDX has model $mid" false ;;
@@ -115,7 +115,7 @@ done <<< "$manifest_hashes"
 # ---------------------------------------------------------------------------
 # Gate 5: Licence IDs correct
 # ---------------------------------------------------------------------------
-expected_licences="yunet_2023mar:MIT sface_2021dec:Apache-2.0 minifasnet_pad:Apache-2.0"
+expected_licences="yunet_2023mar:MIT sface_2021dec:Apache-2.0 flir_liveness:MIT"
 for pair in $expected_licences; do
     mid="${pair%%:*}"
     expected_lic="${pair##*:}"
@@ -229,12 +229,12 @@ for m in mp:
                   'upstreamUrl', 'builtFromCommit'):
         if field not in m:
             ok = False
-    if m['modelId'] == 'minifasnet_pad':
-        if 'modelCard' not in m or 'trainingRecipe' not in m:
+    if m['modelId'] == 'flir_liveness':
+        if 'modelCard' not in m or 'licenceFile' not in m:
             ok = False
 print('true' if ok else 'false')
 ")
-assert "modelProvenance fields complete (incl. PAD card/recipe)" \
+assert "modelProvenance fields complete (incl. liveness card/licence)" \
     "$mp_check"
 
 # ---------------------------------------------------------------------------

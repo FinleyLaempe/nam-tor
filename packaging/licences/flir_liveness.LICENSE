@@ -1,0 +1,34 @@
+FLIR — IR face liveness model
+=============================
+
+Model id: flir_liveness
+File:     flir_liveness.onnx (upstream name: model.onnx)
+SHA-256:  df80cea7228b92562692e56aac965d35766c77399159798c552fb3c77b410c72
+Size:     1,342,293 bytes
+Source:   Alibaba DAMO Academy, ModelScope model
+          damo/cv_manual_face-liveness_flir (alias iic/cv_manual_face-liveness_flir),
+          https://modelscope.cn/models/iic/cv_manual_face-liveness_flir
+          file model.onnx at repository revision
+          2553744d053a9b2046421e1e7b7e9acac18cace6 (retrieved 2026-12-07)
+Licence:  MIT
+
+The model card and ModelScope's metadata for the model declare it under
+the MIT License ("license: MIT License"). The upstream repository holds no
+separate licence file and names no copyright holder; ModelScope's pipeline
+source for this model (modelscope/pipelines/cv/face_liveness_ir_pipeline.py)
+carries "Copyright (c) Alibaba, Inc. and its affiliates.", which is used
+below. The model card states that the model was trained on a private
+dataset; Nam-tor cannot inspect that data.
+
+Nam-tor ships the file unchanged and runs it with the preprocessing of
+ModelScope's FaceLivenessIrPipeline (crates/namtor-worker/src/learned_pad.rs).
+
+MIT License
+
+Copyright (c) Alibaba, Inc. and its affiliates.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

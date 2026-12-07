@@ -197,7 +197,7 @@ PASS=0; FAIL=0
 
 read -r -d '' MUTATIONS_RAW <<'EOF' || true
 M01|licence/hash/notice drift (hash)|docs/evidence/packaging/namtor.cyclonedx.json|test_supply_chain.sh|flip one hex digit of yunet sha256 in CycloneDX SBOM -> SBOM!=manifest
-M02|licence/hash/notice drift (notice)|ml/reports/learned-pad.md|test_supply_chain.sh|rename '### Training Recipe' -> '### MUTATED Recipe' (model card section drop)
+M02|licence/hash/notice drift (notice)|ml/reports/flir-liveness.md|test_supply_chain.sh|rename '### Training Recipe' -> '### MUTATED Recipe' (model card section drop)
 M03|split ownership|packaging/stage.sh|test_arch_split.sh|break --package case arm -> stage.sh --package core exits 2
 M04|production model validation call path|packaging/build-model-archive.sh|test_model_archive.sh|comment out licence copy -> archive missing licences (gate 4)
 M05|system-bus client parity|packaging/fedora/namtor.spec|test_fedora_split.sh|dbus-1/system-services -> dbus-1/session-services in core %files
