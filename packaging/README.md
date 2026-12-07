@@ -102,7 +102,7 @@ in [`docs/evidence/install-manifest.json`](../docs/evidence/install-manifest.jso
 
 ### `model-manifest.toml` — model provenance source of truth
 
-For each deployed ONNX model (YuNet, SFace, MiniFASNet PAD) the manifest
+For each deployed ONNX model (YuNet, SFace, FLIR liveness) the manifest
 declares:
 
 - `id` — stable model id matching the on-disk dir `<models>/<id>/`
@@ -131,8 +131,8 @@ loads a single weight. Three gates, all fail-closed:
 3. **Restricted** — `redistribution_policy = "restricted"` models require
    `ManifestGate { allow_restricted: true }` or they block.
 
-All three bundled models (YuNet=MIT, SFace=Apache-2.0, MiniFASNet=Apache-2.0
-self-trained) are `redistributable` and admit without an acceptance record.
+All three bundled models (YuNet=MIT, SFace=Apache-2.0, FLIR=MIT) are
+`redistributable` and admit without an acceptance record.
 No environment variable is used; the old env-var-based acceptance flow was
 removed (Task 5) in favour of a typed admission policy driven by
 `RedistributionPolicy`.

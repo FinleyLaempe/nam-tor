@@ -76,7 +76,8 @@ repository.
 | **SFace** (OpenCV Zoo) | **Apache-2.0** | Face embedding model; permissive, redistributable |
 | **InsightFace** model zoo (`buffalo_*`) | Code MIT; **several models are non-commercial research use** | Check per model, not per repository |
 | **AdaFace** released weights | Per upstream repository | Alternative embedding backbone (spec §6.3) |
-| **MiniFASNet / Silent-Face** | Code Apache-2.0; **our PAD weights are self-trained on synthetic differentials** | We train our own — no licence-restricted data derived |
+| **FLIR** (Alibaba DAMO Academy, ModelScope) | **MIT**; trained on a private dataset the publisher does not document | Shipped liveness model since 0.5.0 ([model card](reports/flir-liveness.md)) |
+| **MiniFASNet / Silent-Face** | Code Apache-2.0; our earlier PAD weights were self-trained on synthetic differentials | Shipped until 0.4.x; recipe kept in `recipes/train_pad.py` |
 
 **Licence status of code and of weights differ constantly.** An MIT repository routinely ships weights under a research-only licence. Check both.
 

@@ -31,8 +31,9 @@ paths or machine identifiers appear anywhere in the attestation.
 The attestation also records per-model provenance in the predicate
 (``modelProvenance``): for each of the three ONNX models, the sha256,
 licence SPDX id, licence sha256, upstream URL, and the Nam-tor git commit
-the model was built from. The MiniFASNet PAD entry references its model
-card (``ml/reports/learned-pad.md``) and training recipe.
+the model was built from. The FLIR liveness entry references its model
+card (``ml/reports/flir-liveness.md``) and the licence file that records
+its provenance.
 
 Usage::
 
@@ -158,10 +159,9 @@ def _model_provenance(srcdir: str, commit: str) -> list[dict]:
             "upstreamUrl": upstream,
             "builtFromCommit": commit,
         }
-        if mid == "minifasnet_pad":
-            entry["modelCard"] = "ml/reports/learned-pad.md"
-            entry["trainingRecipe"] = "ml/recipes/train_pad.py"
-            entry["notice"] = "packaging/licences/minifasnet_pad.NOTICE"
+        if mid == "flir_liveness":
+            entry["modelCard"] = "ml/reports/flir-liveness.md"
+            entry["licenceFile"] = "packaging/licences/flir_liveness.LICENSE"
         out.append(entry)
     return out
 
@@ -173,6 +173,10 @@ def _licence_id(licence_sha256: str) -> str:
     if licence_sha256 == ("cfc7749b96f63bd31c3c42b5c471bf756"
                           "814053e847c10f3eb003417bc523d30"):
         return "Apache-2.0"
+    # packaging/licences/flir_liveness.LICENSE: MIT with the file's provenance.
+    if licence_sha256 == ("f55573c8f8fb46019cdc022f55873075"
+                          "ede45372a9bd2c2d5ba72fda467932c0"):
+        return "MIT"
     return "NOASSERTION"
 
 
@@ -184,7 +188,10 @@ def _upstream_url(model_id: str) -> str:
         "sface_2021dec": ("https://github.com/opencv/opencv_zoo/raw/main/"
                           "models/face_recognition_sface/"
                           "face_recognition_sface_2021dec.onnx"),
-        "minifasnet_pad": "self-trained",
+        "flir_liveness": ("https://modelscope.cn/api/v1/models/damo/"
+                          "cv_manual_face-liveness_flir/repo?Revision="
+                          "2553744d053a9b2046421e1e7b7e9acac18cace6"
+                          "&FilePath=model.onnx"),
     }
     return urls.get(model_id, "NOASSERTION")
 
@@ -194,7 +201,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("srcdir", nargs="?", default=None)
     ap.add_argument("--out", default=None)
     ap.add_argument("--model-archive", default=None)
-    ap.add_argument("--version", default="0.1.0")
+    ap.add_argument("--version", default="0.2.0")
     ap.add_argument("--allow-no-models", action="store_true")
     args = ap.parse_args(argv)
     srcdir = args.srcdir or _git_toplevel()

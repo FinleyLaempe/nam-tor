@@ -19,7 +19,7 @@ acquisition production-safe.
 |---|---|---|---|---|---|
 | `yunet_2023mar` | Face detection (5-pt landmarks, NMS) | OpenCV Zoo | MIT | 232 KB | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 | `sface_2021dec` | Face embedding (128-d, L2-normalised) | OpenCV Zoo | Apache-2.0 | 37 MB | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
-| `minifasnet_pad` | Strobe-differential liveness (PAD) | Self-trained on physics-based synthetic differentials | Apache-2.0 (code ref: Silent-Face) | 49 KB | `3f86c8e4bb1138098ed2f8dc1682c6e1e1d6c5fffcf65dd6955c0cd60579a155` |
+| `flir_liveness` | IR face liveness (learned PAD) | Alibaba DAMO Academy, ModelScope `damo/cv_manual_face-liveness_flir` | MIT | 1.3 MB | `df80cea7228b92562692e56aac965d35766c77399159798c552fb3c77b410c72` |
 
 Source of truth: [`packaging/model-manifest.toml`](../../../packaging/model-manifest.toml).
 The daemon loads this at startup and validates every deployed model against it

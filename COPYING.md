@@ -34,7 +34,7 @@ LICENSE-Apache-2.0   — Apache License 2.0
 LICENSE-MIT          — MIT License
 ```
 
-Model-specific licence texts (YuNet MIT licence, SFace Apache-2.0 licence, MiniFASNet PAD provenance notice) are in [`packaging/licences/`](packaging/licences/) and their SHA-256 hashes are recorded in [`packaging/model-manifest.toml`](packaging/model-manifest.toml). Do not edit those files — they are the canonical bytes the manifest hashes are computed from.
+Model-specific licence texts (YuNet MIT licence, SFace Apache-2.0 licence, FLIR liveness MIT licence with provenance) are in [`packaging/licences/`](packaging/licences/) and their SHA-256 hashes are recorded in [`packaging/model-manifest.toml`](packaging/model-manifest.toml). Do not edit those files — they are the canonical bytes the manifest hashes are computed from.
 
 ## Why split
 
@@ -58,7 +58,7 @@ packaging/licences/APACHE-2.0.txt  — Apache License 2.0
 packaging/licences/GPL-3.0.txt     — GNU General Public License v3.0
 packaging/licences/yunet_2023mar.LICENSE   — YuNet model-specific MIT licence
 packaging/licences/sface_2021dec.LICENSE   — SFace model-specific Apache-2.0 licence
-packaging/licences/minifasnet_pad.NOTICE   — MiniFASNet PAD provenance notice
+packaging/licences/flir_liveness.LICENSE   — FLIR liveness MIT licence and provenance
 ```
 
 Their SHA-256 hashes are recorded in [`packaging/model-manifest.toml`](packaging/model-manifest.toml) and verified at package build time. Do not edit these files — they are the canonical bytes the manifest hashes are computed from.
@@ -75,9 +75,9 @@ Model weights are acquired out-of-band (bundled in distro packages or fetched by
 |---|---|---|---|---|
 | YuNet 2023mar | Face detection (5-pt landmarks) | OpenCV Zoo | MIT | Redistributable |
 | SFace 2021dec | Face embedding (128-d) | OpenCV Zoo | Apache-2.0 | Redistributable |
-| MiniFASNet PAD | Strobe-differential liveness | Self-trained (physics-based synthetic data) | Apache-2.0 (code ref: Silent-Face) | Redistributable |
+| FLIR | IR face liveness (learned PAD) | Alibaba DAMO Academy, ModelScope | MIT | Redistributable |
 
-All three models are permissively licensed and redistributable. The MiniFASNet PAD weights are self-trained on physics-based synthetic strobe-differential data — no licence-restricted dataset was used to derive them (see `packaging/licences/minifasnet_pad.NOTICE`).
+All three models are permissively licensed and redistributable. FLIR is published by Alibaba DAMO Academy under the MIT License and trained on a private dataset that cannot be inspected; its source revision and licence declaration are recorded in `packaging/licences/flir_liveness.LICENSE` and its model card in [`ml/reports/flir-liveness.md`](ml/reports/flir-liveness.md). Until 0.4.x the liveness model was `minifasnet_pad`, self-trained on synthetic data ([`ml/reports/learned-pad.md`](ml/reports/learned-pad.md)); it is no longer shipped.
 
 See [`ml/DATASETS.md`](ml/DATASETS.md) for the licensing status of every dataset the project touches. Verify a dataset's terms before use; several prohibit commercial use and at least one has been withdrawn by its publisher.
 

@@ -88,12 +88,12 @@ tmp="$(mktemp -d -t namtor-model-archive-test-XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 
 echo "## Gate 1: reproducibility (build twice, compare SHA-256)"
-archive_a="$tmp/namtor-models-0.1.0.tar.gz"
-archive_b="$tmp/b/namtor-models-0.1.0.tar.gz"
+archive_a="$tmp/namtor-models-0.2.0.tar.gz"
+archive_b="$tmp/b/namtor-models-0.2.0.tar.gz"
 mkdir -p "$tmp/b"
 
-bash "$builder" --out "$tmp"     --version 0.1.0 "$srcdir"
-bash "$builder" --out "$tmp/b"   --version 0.1.0 "$srcdir"
+bash "$builder" --out "$tmp"     --version 0.2.0 "$srcdir"
+bash "$builder" --out "$tmp/b"   --version 0.2.0 "$srcdir"
 
 hash_a=$(sha256sum "$archive_a" | awk '{print $1}')
 hash_b=$(sha256sum "$archive_b" | awk '{print $1}')
@@ -151,12 +151,12 @@ contents=$(tar tzf "$archive_a")
 for required in \
     models/yunet_2023mar.onnx \
     models/sface_2021dec.onnx \
-    models/minifasnet_pad.onnx \
+    models/flir_liveness.onnx \
     licences/MIT.txt \
     licences/APACHE-2.0.txt \
     licences/yunet_2023mar.LICENSE \
     licences/sface_2021dec.LICENSE \
-    licences/minifasnet_pad.NOTICE \
+    licences/flir_liveness.LICENSE \
     PROVENANCE.txt \
     MANIFEST.json; do
     if echo "$contents" | grep_all -xF "$required"; then

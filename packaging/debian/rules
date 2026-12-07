@@ -51,7 +51,7 @@ DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 # model source.
 # ---------------------------------------------------------------------------
 override_dh_auto_configure:
-	./packaging/build-model-archive.sh --verify $(CURDIR)/namtor-models-0.1.0.tar.gz $(CURDIR)
+	./packaging/build-model-archive.sh --verify $(CURDIR)/namtor-models-0.2.0.tar.gz $(CURDIR)
 	@echo "namtor: skipping configure (cargo build system)"
 
 # ---------------------------------------------------------------------------
@@ -98,10 +98,10 @@ override_dh_auto_install:
 
 	# Bundle models from the verified archive (no network fetch).
 	mkdir -p debian/namtor/var/lib/namtor/models
-	tar -xzf $(CURDIR)/namtor-models-0.1.0.tar.gz \
+	tar -xzf $(CURDIR)/namtor-models-0.2.0.tar.gz \
 	    -C debian/namtor/var/lib/namtor/models --strip-components=1 \
 	    models/yunet_2023mar.onnx models/sface_2021dec.onnx \
-	    models/minifasnet_pad.onnx
+	    models/flir_liveness.onnx
 	# Worker expects <root>/<id>/<quant>.onnx
 	mkdir -p debian/namtor/var/lib/namtor/models/yunet_2023mar
 	ln -s ../yunet_2023mar.onnx debian/namtor/var/lib/namtor/models/yunet_2023mar/fp32.onnx

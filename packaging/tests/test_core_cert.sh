@@ -97,8 +97,8 @@ NAMTOR_BIN="$REPO_ROOT/target/release/namtor"
 PAM_SO="$REPO_ROOT/target/release/libnamtor_pam.so"
 SBOM_SPDX="$REPO_ROOT/docs/evidence/packaging/namtor.spdx.json"
 SBOM_CYCLONE="$REPO_ROOT/docs/evidence/packaging/namtor.cyclonedx.json"
-MODEL_ARCHIVE="$REPO_ROOT/namtor-models-0.1.0.tar.gz"
-MODEL_SIDECAR="$REPO_ROOT/namtor-models-0.1.0.tar.gz.sha256"
+MODEL_ARCHIVE="$REPO_ROOT/namtor-models-0.2.0.tar.gz"
+MODEL_SIDECAR="$REPO_ROOT/namtor-models-0.2.0.tar.gz.sha256"
 
 # Source-tree references for structural sandbox/TPM/diagnostics verification.
 WORKER_SANDBOX_DIR="$REPO_ROOT/crates/namtor-worker/src/sandbox"
@@ -289,7 +289,7 @@ fi
 
 # All three manifest-declared models present with matching sha256.
 if [[ -f "$model_manifest_staged" ]]; then
-    for id in yunet_2023mar sface_2021dec minifasnet_pad; do
+    for id in yunet_2023mar sface_2021dec flir_liveness; do
         onnx="$models_dir/$id.onnx"
         if [[ ! -f "$onnx" ]]; then
             not_ok "model $id.onnx missing from models dir"
