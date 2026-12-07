@@ -1650,204 +1650,204 @@
       "versionInfo": "1.2.2"
     },
     {
-      "SPDXID": "SPDXRef-namtor-0-4-1",
+      "SPDXID": "SPDXRef-namtor-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-camera-0-4-1",
+      "SPDXID": "SPDXRef-namtor-camera-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-camera",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-capture-0-4-1",
+      "SPDXID": "SPDXRef-namtor-capture-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-capture",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-cli-0-4-1",
+      "SPDXID": "SPDXRef-namtor-cli-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-cli",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-client-0-4-1",
+      "SPDXID": "SPDXRef-namtor-client-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-client",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-collect-0-4-1",
+      "SPDXID": "SPDXRef-namtor-collect-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-collect",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-daemon-0-4-1",
+      "SPDXID": "SPDXRef-namtor-daemon-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-daemon",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-eval-0-4-1",
+      "SPDXID": "SPDXRef-namtor-eval-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-eval",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-hwdb-0-4-1",
+      "SPDXID": "SPDXRef-namtor-hwdb-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "namtor-hwdb",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-layout-0-4-1",
+      "SPDXID": "SPDXRef-namtor-layout-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-layout",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-pad-0-4-1",
+      "SPDXID": "SPDXRef-namtor-pad-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-pad",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-pam-0-4-1",
+      "SPDXID": "SPDXRef-namtor-pam-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-pam",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-pam-config-0-4-1",
+      "SPDXID": "SPDXRef-namtor-pam-config-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-pam-config",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-probe-0-4-1",
+      "SPDXID": "SPDXRef-namtor-probe-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "namtor-probe",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-proto-0-4-1",
+      "SPDXID": "SPDXRef-namtor-proto-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-proto",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-recog-0-4-1",
+      "SPDXID": "SPDXRef-namtor-recog-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-recog",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-store-0-4-1",
+      "SPDXID": "SPDXRef-namtor-store-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-store",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-ui-0-4-1",
+      "SPDXID": "SPDXRef-namtor-ui-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-ui",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-uvc-0-4-1",
+      "SPDXID": "SPDXRef-namtor-uvc-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "Apache-2.0",
       "licenseDeclared": "Apache-2.0",
       "name": "namtor-uvc",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
-      "SPDXID": "SPDXRef-namtor-worker-0-4-1",
+      "SPDXID": "SPDXRef-namtor-worker-0-5-0",
       "copyrightText": "NOASSERTION",
       "downloadLocation": "NOASSERTION",
       "filesAnalyzed": false,
       "licenseConcluded": "GPL-3.0-only",
       "licenseDeclared": "GPL-3.0-only",
       "name": "namtor-worker",
-      "versionInfo": "0.4.1"
+      "versionInfo": "0.5.0"
     },
     {
       "SPDXID": "SPDXRef-ndarray-0-17-2",
@@ -2466,15 +2466,15 @@
       "versionInfo": "1.0.229"
     },
     {
-      "SPDXID": "SPDXRef-serde-json-1-0-151",
+      "SPDXID": "SPDXRef-serde-json-1-0-157",
       "copyrightText": "NOASSERTION",
-      "downloadLocation": "https://crates.io/crates/serde_json/1.0.151",
+      "downloadLocation": "https://crates.io/crates/serde_json/1.0.157",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT OR Apache-2.0",
       "licenseDeclared": "MIT OR Apache-2.0",
       "name": "serde_json",
-      "packageVerificationCode": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
-      "versionInfo": "1.0.151"
+      "packageVerificationCode": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+      "versionInfo": "1.0.157"
     },
     {
       "SPDXID": "SPDXRef-serde-repr-0-1-21",
@@ -3852,7 +3852,7 @@
       "licenseDeclared": "MIT",
       "name": "flir_liveness",
       "packageVerificationCode": "df80cea7228b92562692e56aac965d35766c77399159798c552fb3c77b410c72",
-      "sourceInfo": "Built from Nam-tor commit 4f591f2cbe72e7fe574ff856ca6db2d673d76d0d; licence_sha256=f55573c8f8fb46019cdc022f55873075ede45372a9bd2c2d5ba72fda467932c0; model_card=ml/reports/flir-liveness.md",
+      "sourceInfo": "Built from Nam-tor commit 9919fb4bf0aef91de630a8d694e62906f59f140f; licence_sha256=f55573c8f8fb46019cdc022f55873075ede45372a9bd2c2d5ba72fda467932c0; model_card=ml/reports/flir-liveness.md",
       "versionInfo": "0.2.0"
     },
     {
@@ -3864,7 +3864,7 @@
       "licenseDeclared": "Apache-2.0",
       "name": "sface_2021dec",
       "packageVerificationCode": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
-      "sourceInfo": "Built from Nam-tor commit 4f591f2cbe72e7fe574ff856ca6db2d673d76d0d; licence_sha256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "sourceInfo": "Built from Nam-tor commit 9919fb4bf0aef91de630a8d694e62906f59f140f; licence_sha256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
       "versionInfo": "0.2.0"
     },
     {
@@ -3876,7 +3876,7 @@
       "licenseDeclared": "MIT",
       "name": "yunet_2023mar",
       "packageVerificationCode": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
-      "sourceInfo": "Built from Nam-tor commit 4f591f2cbe72e7fe574ff856ca6db2d673d76d0d; licence_sha256=c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
+      "sourceInfo": "Built from Nam-tor commit 9919fb4bf0aef91de630a8d694e62906f59f140f; licence_sha256=c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
       "versionInfo": "0.2.0"
     }
   ],
@@ -5987,879 +5987,879 @@
       "spdxElementId": "SPDXRef-mio-1-2-2"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-camera-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-camera-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-cli-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-cli-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-daemon-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-daemon-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-pam-config-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-pam-config-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-worker-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-worker-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-udev-0-9-3",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zbus-5-18-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-camera-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-camera-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-capture-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-capture-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-capture-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-capture-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-capture-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-capture-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-capture-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-capture-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-capture-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-capture-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-clap-4-6-5",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-camera-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-camera-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-pam-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-pam-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-recog-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-recog-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-store-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-store-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-sha2-0-10-9",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-signal-hook-0-3-18",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zbus-5-18-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zeroize-1-9-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zvariant-5-13-1",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-cli-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-cli-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zbus-5-18-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-client-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-client-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-pad-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-pad-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-collect-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-collect-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libc-0-2-189",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-camera-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-camera-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-client-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-client-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-eval-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-eval-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-pad-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-pad-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-pam-config-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-pam-config-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-recog-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-recog-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-store-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-store-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-worker-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-worker-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-rand-0-8-7",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-reqwest-0-12-28",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-sha2-0-10-9",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tracing-0-1-44",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tracing-subscriber-0-3-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zbus-5-18-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zeroize-1-9-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-daemon-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-daemon-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-eval-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-eval-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-eval-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-eval-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-eval-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-eval-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-eval-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-eval-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-hwdb-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-hwdb-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-hwdb-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-hwdb-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-hwdb-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-hwdb-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-hwdb-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-hwdb-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-hwdb-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-hwdb-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-layout-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-layout-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-layout-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-layout-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-layout-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-layout-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pad-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pad-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pad-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pad-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pad-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pad-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pad-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pad-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libc-0-2-189",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-daemon-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-daemon-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libc-0-2-189",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-config-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-config-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-config-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-config-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-config-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-config-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-sha2-0-10-9",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-config-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-config-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-pam-config-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-pam-config-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-clap-4-6-5",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-uvc-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-toml-0-8-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-probe-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-probe-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-proto-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-proto-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-proto-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-proto-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-proto-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-proto-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-proto-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-proto-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-worker-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-worker-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-sha2-0-10-9",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-recog-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-recog-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-aes-gcm-0-10-3",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-argon2-0-5-3",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-hmac-0-12-1",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libc-0-2-189",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-rand-0-8-7",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-sha2-0-10-9",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zeroize-1-9-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-store-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-store-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-gettext-0-4-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-gio-0-20-12",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-glib-0-20-12",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-gtk4-0-9-7",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libadwaita-0-7-2",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-client-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-client-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-hwdb-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-zbus-5-18-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-ui-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-ui-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-uvc-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-uvc-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-uvc-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-uvc-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-uvc-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-uvc-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-uvc-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-uvc-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-uvc-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-uvc-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-landlock-0-4-7",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libc-0-2-189",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-libseccomp-0-4-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-capture-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-capture-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-layout-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-layout-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-namtor-proto-0-4-1",
+      "relatedSpdxElement": "SPDXRef-namtor-proto-0-5-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-nix-0-29-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-ort-2-0-0-rc-13",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-tempfile-3-27-0",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-thiserror-2-0-19",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-namtor-worker-0-4-1"
+      "spdxElementId": "SPDXRef-namtor-worker-0-5-0"
     },
     {
       "relatedSpdxElement": "SPDXRef-matrixmultiply-0-3-11",
@@ -7462,7 +7462,7 @@
       "spdxElementId": "SPDXRef-reqwest-0-12-28"
     },
     {
-      "relatedSpdxElement": "SPDXRef-serde-json-1-0-151",
+      "relatedSpdxElement": "SPDXRef-serde-json-1-0-157",
       "relationshipType": "DEPENDS_ON",
       "spdxElementId": "SPDXRef-reqwest-0-12-28"
     },
@@ -7679,27 +7679,27 @@
     {
       "relatedSpdxElement": "SPDXRef-itoa-1-0-18",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-serde-json-1-0-151"
+      "spdxElementId": "SPDXRef-serde-json-1-0-157"
     },
     {
       "relatedSpdxElement": "SPDXRef-memchr-2-8-3",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-serde-json-1-0-151"
+      "spdxElementId": "SPDXRef-serde-json-1-0-157"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-serde-json-1-0-151"
+      "spdxElementId": "SPDXRef-serde-json-1-0-157"
     },
     {
       "relatedSpdxElement": "SPDXRef-serde-core-1-0-229",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-serde-json-1-0-151"
+      "spdxElementId": "SPDXRef-serde-json-1-0-157"
     },
     {
       "relatedSpdxElement": "SPDXRef-zmij-1-0-23",
       "relationshipType": "DEPENDS_ON",
-      "spdxElementId": "SPDXRef-serde-json-1-0-151"
+      "spdxElementId": "SPDXRef-serde-json-1-0-157"
     },
     {
       "relatedSpdxElement": "SPDXRef-proc-macro2-1-0-107",

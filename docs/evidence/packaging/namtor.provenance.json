@@ -18,13 +18,13 @@
       "resolvedDependencies": [
         {
           "digest": {
-            "gitCommit": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d"
+            "gitCommit": "9919fb4bf0aef91de630a8d694e62906f59f140f"
           },
           "uri": "git+git@github.com:FinleyLaempe/nam-tor.git"
         },
         {
           "digest": {
-            "sha256": "167c5a30b237bef1a423606148c64ec5bb2e26e26677d6e9592569d681beb18c"
+            "sha256": "7b268fa80a9dcaa92e18a115c781ed8851a922c508137f74fddd6f3b2fb29997"
           },
           "uri": "file://Cargo.lock"
         }
@@ -32,7 +32,7 @@
     },
     "modelProvenance": [
       {
-        "builtFromCommit": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d",
+        "builtFromCommit": "9919fb4bf0aef91de630a8d694e62906f59f140f",
         "licence": "MIT",
         "licenceSha256": "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
         "modelId": "yunet_2023mar",
@@ -40,7 +40,7 @@
         "upstreamUrl": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
       },
       {
-        "builtFromCommit": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d",
+        "builtFromCommit": "9919fb4bf0aef91de630a8d694e62906f59f140f",
         "licence": "Apache-2.0",
         "licenceSha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
         "modelId": "sface_2021dec",
@@ -48,7 +48,7 @@
         "upstreamUrl": "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
       },
       {
-        "builtFromCommit": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d",
+        "builtFromCommit": "9919fb4bf0aef91de630a8d694e62906f59f140f",
         "licence": "MIT",
         "licenceFile": "packaging/licences/flir_liveness.LICENSE",
         "licenceSha256": "f55573c8f8fb46019cdc022f55873075ede45372a9bd2c2d5ba72fda467932c0",
@@ -65,19 +65,19 @@
       "byproducts": [
         {
           "digest": {
-            "sha256": "747d4a0972dc75528467e21848fcc30fc0f7d2a0270263e8f28f582c739b4ef5"
+            "sha256": "e641e1380c688630da96dba78c64fb81cff848e7fc654a191e8e806f6181cf02"
           },
           "name": "namtor.cyclonedx.json"
         },
         {
           "digest": {
-            "sha256": "24eeb3402688a9b7ea6a8ba81cf47b7392e513db98dc0378d2dfd6de121c5514"
+            "sha256": "82087b8e19b79cce7c8cba4258b6d88887361376d199d2a9a228ee100b98ab7f"
           },
           "name": "namtor.spdx.json"
         }
       ],
       "metadata": {
-        "invocationId": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d",
+        "invocationId": "9919fb4bf0aef91de630a8d694e62906f59f140f",
         "startedOn": "2026-01-01T00:00:00Z"
       }
     }

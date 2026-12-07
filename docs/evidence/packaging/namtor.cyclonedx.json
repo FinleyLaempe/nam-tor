@@ -3738,7 +3738,7 @@
       "version": "1.2.2"
     },
     {
-      "bom-ref": "namtor@0.4.1",
+      "bom-ref": "namtor@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3748,12 +3748,12 @@
         }
       ],
       "name": "namtor",
-      "purl": "pkg:generic/namtor@0.4.1",
+      "purl": "pkg:generic/namtor@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-camera@0.4.1",
+      "bom-ref": "namtor-camera@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3763,12 +3763,12 @@
         }
       ],
       "name": "namtor-camera",
-      "purl": "pkg:generic/namtor-camera@0.4.1",
+      "purl": "pkg:generic/namtor-camera@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-capture@0.4.1",
+      "bom-ref": "namtor-capture@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3778,12 +3778,12 @@
         }
       ],
       "name": "namtor-capture",
-      "purl": "pkg:generic/namtor-capture@0.4.1",
+      "purl": "pkg:generic/namtor-capture@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-cli@0.4.1",
+      "bom-ref": "namtor-cli@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3793,12 +3793,12 @@
         }
       ],
       "name": "namtor-cli",
-      "purl": "pkg:generic/namtor-cli@0.4.1",
+      "purl": "pkg:generic/namtor-cli@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-client@0.4.1",
+      "bom-ref": "namtor-client@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3808,12 +3808,12 @@
         }
       ],
       "name": "namtor-client",
-      "purl": "pkg:generic/namtor-client@0.4.1",
+      "purl": "pkg:generic/namtor-client@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-collect@0.4.1",
+      "bom-ref": "namtor-collect@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3823,12 +3823,12 @@
         }
       ],
       "name": "namtor-collect",
-      "purl": "pkg:generic/namtor-collect@0.4.1",
+      "purl": "pkg:generic/namtor-collect@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-daemon@0.4.1",
+      "bom-ref": "namtor-daemon@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3838,12 +3838,12 @@
         }
       ],
       "name": "namtor-daemon",
-      "purl": "pkg:generic/namtor-daemon@0.4.1",
+      "purl": "pkg:generic/namtor-daemon@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-eval@0.4.1",
+      "bom-ref": "namtor-eval@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3853,12 +3853,12 @@
         }
       ],
       "name": "namtor-eval",
-      "purl": "pkg:generic/namtor-eval@0.4.1",
+      "purl": "pkg:generic/namtor-eval@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-hwdb@0.4.1",
+      "bom-ref": "namtor-hwdb@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3868,12 +3868,12 @@
         }
       ],
       "name": "namtor-hwdb",
-      "purl": "pkg:generic/namtor-hwdb@0.4.1",
+      "purl": "pkg:generic/namtor-hwdb@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-layout@0.4.1",
+      "bom-ref": "namtor-layout@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3883,12 +3883,12 @@
         }
       ],
       "name": "namtor-layout",
-      "purl": "pkg:generic/namtor-layout@0.4.1",
+      "purl": "pkg:generic/namtor-layout@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-pad@0.4.1",
+      "bom-ref": "namtor-pad@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3898,12 +3898,12 @@
         }
       ],
       "name": "namtor-pad",
-      "purl": "pkg:generic/namtor-pad@0.4.1",
+      "purl": "pkg:generic/namtor-pad@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-pam@0.4.1",
+      "bom-ref": "namtor-pam@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3913,12 +3913,12 @@
         }
       ],
       "name": "namtor-pam",
-      "purl": "pkg:generic/namtor-pam@0.4.1",
+      "purl": "pkg:generic/namtor-pam@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-pam-config@0.4.1",
+      "bom-ref": "namtor-pam-config@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3928,12 +3928,12 @@
         }
       ],
       "name": "namtor-pam-config",
-      "purl": "pkg:generic/namtor-pam-config@0.4.1",
+      "purl": "pkg:generic/namtor-pam-config@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-probe@0.4.1",
+      "bom-ref": "namtor-probe@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3943,12 +3943,12 @@
         }
       ],
       "name": "namtor-probe",
-      "purl": "pkg:generic/namtor-probe@0.4.1",
+      "purl": "pkg:generic/namtor-probe@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-proto@0.4.1",
+      "bom-ref": "namtor-proto@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3958,12 +3958,12 @@
         }
       ],
       "name": "namtor-proto",
-      "purl": "pkg:generic/namtor-proto@0.4.1",
+      "purl": "pkg:generic/namtor-proto@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-recog@0.4.1",
+      "bom-ref": "namtor-recog@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3973,12 +3973,12 @@
         }
       ],
       "name": "namtor-recog",
-      "purl": "pkg:generic/namtor-recog@0.4.1",
+      "purl": "pkg:generic/namtor-recog@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-store@0.4.1",
+      "bom-ref": "namtor-store@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -3988,12 +3988,12 @@
         }
       ],
       "name": "namtor-store",
-      "purl": "pkg:generic/namtor-store@0.4.1",
+      "purl": "pkg:generic/namtor-store@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-ui@0.4.1",
+      "bom-ref": "namtor-ui@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -4003,12 +4003,12 @@
         }
       ],
       "name": "namtor-ui",
-      "purl": "pkg:generic/namtor-ui@0.4.1",
+      "purl": "pkg:generic/namtor-ui@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-uvc@0.4.1",
+      "bom-ref": "namtor-uvc@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -4018,12 +4018,12 @@
         }
       ],
       "name": "namtor-uvc",
-      "purl": "pkg:generic/namtor-uvc@0.4.1",
+      "purl": "pkg:generic/namtor-uvc@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
-      "bom-ref": "namtor-worker@0.4.1",
+      "bom-ref": "namtor-worker@0.5.0",
       "externalRefs": [],
       "licenses": [
         {
@@ -4033,9 +4033,9 @@
         }
       ],
       "name": "namtor-worker",
-      "purl": "pkg:generic/namtor-worker@0.4.1",
+      "purl": "pkg:generic/namtor-worker@0.5.0",
       "type": "library",
-      "version": "0.4.1"
+      "version": "0.5.0"
     },
     {
       "bom-ref": "ndarray@0.17.2",
@@ -5434,17 +5434,17 @@
       "version": "1.0.229"
     },
     {
-      "bom-ref": "serde_json@1.0.151",
+      "bom-ref": "serde_json@1.0.157",
       "externalRefs": [
         {
           "type": "distribution",
-          "url": "https://crates.io/crates/serde_json/1.0.151"
+          "url": "https://crates.io/crates/serde_json/1.0.157"
         }
       ],
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+          "content": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
         }
       ],
       "licenses": [
@@ -5455,9 +5455,9 @@
         }
       ],
       "name": "serde_json",
-      "purl": "pkg:cargo/serde_json@1.0.151",
+      "purl": "pkg:cargo/serde_json@1.0.157",
       "type": "library",
-      "version": "1.0.151"
+      "version": "1.0.157"
     },
     {
       "bom-ref": "serde_repr@0.1.21",
@@ -8513,7 +8513,7 @@
       "properties": [
         {
           "name": "namtor:builtFromCommit",
-          "value": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d"
+          "value": "9919fb4bf0aef91de630a8d694e62906f59f140f"
         },
         {
           "name": "namtor:licenceSha256",
@@ -8552,7 +8552,7 @@
       "properties": [
         {
           "name": "namtor:builtFromCommit",
-          "value": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d"
+          "value": "9919fb4bf0aef91de630a8d694e62906f59f140f"
         },
         {
           "name": "namtor:licenceSha256",
@@ -8587,7 +8587,7 @@
       "properties": [
         {
           "name": "namtor:builtFromCommit",
-          "value": "4f591f2cbe72e7fe574ff856ca6db2d673d76d0d"
+          "value": "9919fb4bf0aef91de630a8d694e62906f59f140f"
         },
         {
           "name": "namtor:licenceSha256",
@@ -9722,58 +9722,58 @@
     },
     {
       "dependsOn": [
-        "namtor-camera@0.4.1",
-        "namtor-capture@0.4.1",
-        "namtor-cli@0.4.1",
-        "namtor-daemon@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-pam-config@0.4.1",
-        "namtor-proto@0.4.1",
-        "namtor-worker@0.4.1",
+        "namtor-camera@0.5.0",
+        "namtor-capture@0.5.0",
+        "namtor-cli@0.5.0",
+        "namtor-daemon@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-pam-config@0.5.0",
+        "namtor-proto@0.5.0",
+        "namtor-worker@0.5.0",
         "nix@0.29.0",
         "tempfile@3.27.0"
       ],
-      "ref": "namtor@0.4.1"
+      "ref": "namtor@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-capture@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-uvc@0.4.1",
+        "namtor-capture@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-uvc@0.5.0",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
         "toml@0.8.23",
         "udev@0.9.3",
         "zbus@5.18.0"
       ],
-      "ref": "namtor-camera@0.4.1"
+      "ref": "namtor-camera@0.5.0"
     },
     {
       "dependsOn": [
         "nix@0.29.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-capture@0.4.1"
+      "ref": "namtor-capture@0.5.0"
     },
     {
       "dependsOn": [
         "clap@4.6.5",
-        "namtor-camera@0.4.1",
-        "namtor-capture@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-pam@0.4.1",
-        "namtor-proto@0.4.1",
-        "namtor-recog@0.4.1",
-        "namtor-store@0.4.1",
-        "namtor-uvc@0.4.1",
+        "namtor-camera@0.5.0",
+        "namtor-capture@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-pam@0.5.0",
+        "namtor-proto@0.5.0",
+        "namtor-recog@0.5.0",
+        "namtor-store@0.5.0",
+        "namtor-uvc@0.5.0",
         "nix@0.29.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "sha2@0.10.9",
         "signal-hook@0.3.18",
         "tempfile@3.27.0",
@@ -9782,51 +9782,51 @@
         "zeroize@1.9.0",
         "zvariant@5.13.1"
       ],
-      "ref": "namtor-cli@0.4.1"
+      "ref": "namtor-cli@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-proto@0.4.1",
+        "namtor-proto@0.5.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
         "zbus@5.18.0"
       ],
-      "ref": "namtor-client@0.4.1"
+      "ref": "namtor-client@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-capture@0.4.1",
-        "namtor-pad@0.4.1",
+        "namtor-capture@0.5.0",
+        "namtor-pad@0.5.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-collect@0.4.1"
+      "ref": "namtor-collect@0.5.0"
     },
     {
       "dependsOn": [
         "libc@0.2.189",
-        "namtor-camera@0.4.1",
-        "namtor-capture@0.4.1",
-        "namtor-client@0.4.1",
-        "namtor-eval@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-pad@0.4.1",
-        "namtor-pam-config@0.4.1",
-        "namtor-proto@0.4.1",
-        "namtor-recog@0.4.1",
-        "namtor-store@0.4.1",
-        "namtor-uvc@0.4.1",
-        "namtor-worker@0.4.1",
+        "namtor-camera@0.5.0",
+        "namtor-capture@0.5.0",
+        "namtor-client@0.5.0",
+        "namtor-eval@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-pad@0.5.0",
+        "namtor-pam-config@0.5.0",
+        "namtor-proto@0.5.0",
+        "namtor-recog@0.5.0",
+        "namtor-store@0.5.0",
+        "namtor-uvc@0.5.0",
+        "namtor-worker@0.5.0",
         "nix@0.29.0",
         "rand@0.8.7",
         "reqwest@0.12.28",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "sha2@0.10.9",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
@@ -9836,26 +9836,26 @@
         "zbus@5.18.0",
         "zeroize@1.9.0"
       ],
-      "ref": "namtor-daemon@0.4.1"
+      "ref": "namtor-daemon@0.5.0"
     },
     {
       "dependsOn": [
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-eval@0.4.1"
+      "ref": "namtor-eval@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-uvc@0.4.1",
+        "namtor-uvc@0.5.0",
         "serde@1.0.229",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
         "toml@0.8.23"
       ],
-      "ref": "namtor-hwdb@0.4.1"
+      "ref": "namtor-hwdb@0.5.0"
     },
     {
       "dependsOn": [
@@ -9863,73 +9863,73 @@
         "tempfile@3.27.0",
         "toml@0.8.23"
       ],
-      "ref": "namtor-layout@0.4.1"
+      "ref": "namtor-layout@0.5.0"
     },
     {
       "dependsOn": [
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-pad@0.4.1"
+      "ref": "namtor-pad@0.5.0"
     },
     {
       "dependsOn": [
         "libc@0.2.189",
-        "namtor-daemon@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-proto@0.4.1",
+        "namtor-daemon@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-proto@0.5.0",
         "nix@0.29.0",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0"
       ],
-      "ref": "namtor-pam@0.4.1"
+      "ref": "namtor-pam@0.5.0"
     },
     {
       "dependsOn": [
         "libc@0.2.189",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "sha2@0.10.9",
         "tempfile@3.27.0"
       ],
-      "ref": "namtor-pam-config@0.4.1"
+      "ref": "namtor-pam-config@0.5.0"
     },
     {
       "dependsOn": [
         "clap@4.6.5",
-        "namtor-capture@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-uvc@0.4.1",
+        "namtor-capture@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-uvc@0.5.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "toml@0.8.23"
       ],
-      "ref": "namtor-probe@0.4.1"
+      "ref": "namtor-probe@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-capture@0.4.1",
+        "namtor-capture@0.5.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-proto@0.4.1"
+      "ref": "namtor-proto@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-capture@0.4.1",
-        "namtor-proto@0.4.1",
-        "namtor-worker@0.4.1",
+        "namtor-capture@0.5.0",
+        "namtor-proto@0.5.0",
+        "namtor-worker@0.5.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "sha2@0.10.9",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-recog@0.4.1"
+      "ref": "namtor-recog@0.5.0"
     },
     {
       "dependsOn": [
@@ -9937,16 +9937,16 @@
         "argon2@0.5.3",
         "hmac@0.12.1",
         "libc@0.2.189",
-        "namtor-proto@0.4.1",
+        "namtor-proto@0.5.0",
         "rand@0.8.7",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "sha2@0.10.9",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
         "zeroize@1.9.0"
       ],
-      "ref": "namtor-store@0.4.1"
+      "ref": "namtor-store@0.5.0"
     },
     {
       "dependsOn": [
@@ -9955,45 +9955,45 @@
         "glib@0.20.12",
         "gtk4@0.9.7",
         "libadwaita@0.7.2",
-        "namtor-client@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-proto@0.4.1",
+        "namtor-client@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-proto@0.5.0",
         "nix@0.29.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19",
         "zbus@5.18.0"
       ],
-      "ref": "namtor-ui@0.4.1"
+      "ref": "namtor-ui@0.5.0"
     },
     {
       "dependsOn": [
-        "namtor-capture@0.4.1",
+        "namtor-capture@0.5.0",
         "nix@0.29.0",
         "serde@1.0.229",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-uvc@0.4.1"
+      "ref": "namtor-uvc@0.5.0"
     },
     {
       "dependsOn": [
         "landlock@0.4.7",
         "libc@0.2.189",
         "libseccomp@0.4.0",
-        "namtor-capture@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-proto@0.4.1",
+        "namtor-capture@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-proto@0.5.0",
         "nix@0.29.0",
         "ort@2.0.0-rc.13",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "tempfile@3.27.0",
         "thiserror@2.0.19"
       ],
-      "ref": "namtor-worker@0.4.1"
+      "ref": "namtor-worker@0.5.0"
     },
     {
       "dependsOn": [
@@ -10315,7 +10315,7 @@
         "rustls@0.23.46",
         "rustls-pki-types@1.15.0",
         "serde@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "serde_urlencoded@0.7.1",
         "sync_wrapper@1.0.2",
         "tokio@1.53.3",
@@ -10430,7 +10430,7 @@
         "serde_core@1.0.229",
         "zmij@1.0.23"
       ],
-      "ref": "serde_json@1.0.151"
+      "ref": "serde_json@1.0.157"
     },
     {
       "dependsOn": [
@@ -11445,26 +11445,26 @@
         "memchr@2.8.3",
         "memoffset@0.9.1",
         "mio@1.2.2",
-        "namtor@0.4.1",
-        "namtor-camera@0.4.1",
-        "namtor-capture@0.4.1",
-        "namtor-cli@0.4.1",
-        "namtor-client@0.4.1",
-        "namtor-collect@0.4.1",
-        "namtor-daemon@0.4.1",
-        "namtor-eval@0.4.1",
-        "namtor-hwdb@0.4.1",
-        "namtor-layout@0.4.1",
-        "namtor-pad@0.4.1",
-        "namtor-pam@0.4.1",
-        "namtor-pam-config@0.4.1",
-        "namtor-probe@0.4.1",
-        "namtor-proto@0.4.1",
-        "namtor-recog@0.4.1",
-        "namtor-store@0.4.1",
-        "namtor-ui@0.4.1",
-        "namtor-uvc@0.4.1",
-        "namtor-worker@0.4.1",
+        "namtor@0.5.0",
+        "namtor-camera@0.5.0",
+        "namtor-capture@0.5.0",
+        "namtor-cli@0.5.0",
+        "namtor-client@0.5.0",
+        "namtor-collect@0.5.0",
+        "namtor-daemon@0.5.0",
+        "namtor-eval@0.5.0",
+        "namtor-hwdb@0.5.0",
+        "namtor-layout@0.5.0",
+        "namtor-pad@0.5.0",
+        "namtor-pam@0.5.0",
+        "namtor-pam-config@0.5.0",
+        "namtor-probe@0.5.0",
+        "namtor-proto@0.5.0",
+        "namtor-recog@0.5.0",
+        "namtor-store@0.5.0",
+        "namtor-ui@0.5.0",
+        "namtor-uvc@0.5.0",
+        "namtor-worker@0.5.0",
         "ndarray@0.17.2",
         "nix@0.29.0",
         "nu-ansi-term@0.50.3",
@@ -11521,7 +11521,7 @@
         "serde@1.0.229",
         "serde_core@1.0.229",
         "serde_derive@1.0.229",
-        "serde_json@1.0.151",
+        "serde_json@1.0.157",
         "serde_repr@0.1.21",
         "serde_spanned@0.6.9",
         "serde_spanned@1.1.1",
