@@ -180,12 +180,11 @@ impl Polkit {
 const ALLOW_USER_INTERACTION: u32 = 1;
 
 /// Everything a caller can ask to do.
-const OPERATIONS: [&str; 5] = [
+const OPERATIONS: [&str; 4] = [
     action::ENROLL_SELF,
     action::ENROLL_OTHER,
     action::DELETE,
     action::CONFIGURE,
-    action::CONFIGURE_PAM,
 ];
 
 /// A `SystemPolkit` wired to a fake authority on a private p2p pair, plus the
@@ -516,12 +515,12 @@ fn every_handle_on_the_authority_sees_the_same_unlocks() {
     let another_handle = pk.clone();
     assert_eq!(unlock(&pk), UnlockAnswer::Granted);
     assert_eq!(
-        another_handle.check(action::CONFIGURE_PAM, &peer(), 0),
+        another_handle.check(action::CONFIGURE, &peer(), 0),
         AuthzDecision::Allowed
     );
     another_handle.forget(":1.42");
     assert_eq!(
-        pk.check(action::CONFIGURE_PAM, &peer(), 0),
+        pk.check(action::CONFIGURE, &peer(), 0),
         AuthzDecision::Challenge
     );
 }

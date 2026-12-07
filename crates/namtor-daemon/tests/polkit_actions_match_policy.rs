@@ -18,6 +18,7 @@
 
 use std::path::PathBuf;
 
+use namtor_client::pam_edit::{NAMTOR_PROGRAM, PAM_EDIT_SUBCOMMAND};
 use namtor_daemon::dbus::action;
 
 fn policy() -> String {
@@ -40,20 +41,58 @@ fn actions(xml: &str) -> Vec<(String, String)> {
     out
 }
 
+/// pkexec, not the daemon, asks about an action that names a program to run.
+fn is_pkexec_action(body: &str) -> bool {
+    body.contains("org.freedesktop.policykit.exec.path")
+}
+
+/// The actions the daemon may ask about.
+fn daemon_actions() -> Vec<(String, String)> {
+    actions(&policy())
+        .into_iter()
+        .filter(|(_, body)| !is_pkexec_action(body))
+        .collect()
+}
+
 /// One action, one rule: whoever may manage face authentication may manage
-/// all of it. A second action would be a second password prompt, or a
-/// privilege the daemon never asks about and an administrator cannot
-/// therefore grant or withhold.
+/// all of it through the daemon. A second action would be a second password
+/// prompt, or a privilege the daemon never asks about and an administrator
+/// cannot therefore grant or withhold.
 #[test]
 fn the_policy_declares_exactly_the_action_the_daemon_asks_about() {
-    let declared: Vec<String> = actions(&policy()).into_iter().map(|(id, _)| id).collect();
+    let declared: Vec<String> = daemon_actions().into_iter().map(|(id, _)| id).collect();
     assert_eq!(declared, [action::MANAGE]);
+}
+
+/// Issue #89: the PAM editor is the one thing run through pkexec, and only
+/// as `/usr/bin/namtor pam-edit`; any other `pkexec namtor` falls through
+/// to polkit's own action. The daemon must not own it: a daemon that could
+/// ask about it is one that could be granted it.
+#[test]
+fn only_the_pam_editor_runs_through_pkexec() {
+    let pkexec: Vec<(String, String)> = actions(&policy())
+        .into_iter()
+        .filter(|(_, body)| is_pkexec_action(body))
+        .collect();
+    let [(id, body)] = pkexec.as_slice() else {
+        panic!("expected one pkexec action, got {pkexec:?}");
+    };
+    assert_eq!(id, "org.namtor.pam-edit");
+    // What the settings app runs (namtor_client::pam_edit) must be what the
+    // annotations name, or pkexec asks about polkit's generic action.
+    assert!(body.contains(&format!(
+        r#"<annotate key="org.freedesktop.policykit.exec.path">{NAMTOR_PROGRAM}</annotate>"#
+    )));
+    assert!(body.contains(&format!(
+        r#"<annotate key="org.freedesktop.policykit.exec.argv1">{PAM_EDIT_SUBCOMMAND}</annotate>"#
+    )));
+    assert!(!body.contains("org.freedesktop.policykit.owner"), "{id}");
 }
 
 /// Issue #43: without this annotation polkit refuses to answer the daemon.
 #[test]
 fn the_daemons_user_owns_the_action() {
-    for (id, body) in actions(&policy()) {
+    for (id, body) in daemon_actions() {
         assert!(
             body.contains(
                 r#"<annotate key="org.freedesktop.policykit.owner">unix-user:namtor</annotate>"#

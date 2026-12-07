@@ -73,7 +73,7 @@ use crate::manager::dbus::{
 };
 
 type Svc = ManagerService<SystemPolkit>;
-type Svc2 = Manager2Service<SystemPolkit>;
+type Svc2 = Manager2Service;
 type Svc3 = Manager3Service<SystemPolkit>;
 
 /// Resolve a D-Bus caller's UID/Pid from the bus daemon's
@@ -432,12 +432,6 @@ impl Manager2Iface {
     ) -> Result<(), Manager2DBusError> {
         for sig in svc.drain_signals() {
             match sig {
-                PamSignal::PamServicesChanged(services) => {
-                    emitter
-                        .pam_services_changed(&services)
-                        .await
-                        .map_err(Manager2DBusError::ZBus)?;
-                }
                 PamSignal::ProtectionStatusChanged(status) => {
                     emitter
                         .protection_status_changed(&status)
@@ -1349,15 +1343,7 @@ mod tests {
     fn new_svc2() -> Arc<Svc2> {
         let tmp = TempDir::new().expect("tempdir");
         let store: Arc<dyn crate::manager::store::ProfileStore> = Arc::new(NullProfileStore);
-        Arc::new(
-            Manager2Service::new(
-                SystemPolkit::for_testing(),
-                store,
-                tmp.path().join("pam.d"),
-                tmp.path().join("registry"),
-            )
-            .with_module_root(tmp.path().to_path_buf()),
-        )
+        Arc::new(Manager2Service::new(store, tmp.path().join("pam.d")))
     }
 
     fn new_svc3() -> Arc<Svc3> {
@@ -1912,10 +1898,8 @@ mod tests {
         let store: Arc<dyn crate::manager::store::ProfileStore> = Arc::new(NullProfileStore);
         let svc = Arc::new(ManagerService::new(polkit.clone()));
         let svc2 = Arc::new(Manager2Service::new(
-            polkit.clone(),
             Arc::clone(&store),
             tmp.path().join("pam.d"),
-            tmp.path().join("registry"),
         ));
         let svc3 = Arc::new(Manager3Service::new_with_capture(
             polkit,
@@ -2169,10 +2153,8 @@ mod tests {
         let store: Arc<dyn crate::manager::store::ProfileStore> = Arc::new(NullProfileStore);
         let svc = Arc::new(ManagerService::new(polkit.clone()));
         let svc2 = Arc::new(Manager2Service::new(
-            polkit.clone(),
             Arc::clone(&store),
             tmp.path().join("pam.d"),
-            tmp.path().join("registry"),
         ));
         let svc3 =
             Arc::new(Manager3Service::new(polkit, store).with_recognition_tester(Arc::new(tester)));
@@ -2545,10 +2527,8 @@ mod tests {
         let store: Arc<dyn crate::manager::store::ProfileStore> = Arc::new(NullProfileStore);
         let svc = Arc::new(ManagerService::new(polkit.clone()));
         let svc2 = Arc::new(Manager2Service::new(
-            polkit.clone(),
             Arc::clone(&store),
             tmp.path().join("pam.d"),
-            tmp.path().join("registry"),
         ));
         let camera = WatchedCamera::default();
         let for_sessions = camera.clone();
@@ -3025,10 +3005,8 @@ mod tests {
         let store: Arc<dyn crate::manager::store::ProfileStore> = Arc::new(NullProfileStore);
         let svc = Arc::new(ManagerService::new(polkit.clone()));
         let svc2 = Arc::new(Manager2Service::new(
-            polkit.clone(),
             Arc::clone(&store),
             tmp.path().join("pam.d"),
-            tmp.path().join("registry"),
         ));
         let camera = WatchedCamera::default();
         let for_sessions = camera.clone();

@@ -57,8 +57,6 @@ pub mod action {
     pub const ENROLL_OTHER: &str = "org.namtor.enroll-other";
     pub const DELETE: &str = "org.namtor.delete";
     pub const CONFIGURE: &str = "org.namtor.configure";
-    /// v2: Toggle `pam_namtor.so` in a PAM service file. Requires admin auth.
-    pub const CONFIGURE_PAM: &str = "org.namtor.configure-pam";
 }
 
 /// Model identifier stamped into every profile record at commit. The daemon

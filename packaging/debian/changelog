@@ -1,3 +1,15 @@
+namtor (0.5.1-1) unstable; urgency=medium
+
+  * Choosing where face authentication is used (sudo, login, ...) works: the
+    settings app runs the PAM editor as root through pkexec, behind an
+    administrator's password. It failed with "read-only file system"
+    because the daemon, which may not write /etc/pam.d, tried to edit it
+    (#89).
+  * New polkit action org.namtor.pam-edit for that editor; the daemon now
+    refuses Manager2.SetPamServiceEnabled.
+
+ -- Nam-tor Project <namtor@example.invalid>  Mon, 07 Dec 2026 14:00:00 +0100
+
 namtor (0.5.0-1) unstable; urgency=medium
 
   * Liveness: the learned check is now FLIR (Alibaba DAMO Academy, MIT),

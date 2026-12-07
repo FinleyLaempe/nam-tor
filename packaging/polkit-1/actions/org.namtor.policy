@@ -31,4 +31,23 @@
     <annotate key="org.freedesktop.policykit.owner">unix-user:namtor</annotate>
   </action>
 
+  <!-- Switching face authentication on or off for a login service. The
+       daemon may not do this: it runs as namtor with a read-only /etc, and a
+       daemon that could would be able to enable face authentication for sudo
+       and then approve itself. The settings app runs the editor as root
+       through pkexec instead, which asks about this action because of the
+       path and argv1 annotations; the daemon never asks about it, so it has
+       no owner annotation. -->
+  <action id="org.namtor.pam-edit">
+    <description>Change where face authentication is used</description>
+    <message>Authentication is required to change where face authentication is used.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/namtor</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">pam-edit</annotate>
+  </action>
+
 </policyconfig>

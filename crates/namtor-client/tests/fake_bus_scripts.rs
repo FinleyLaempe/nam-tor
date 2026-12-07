@@ -47,10 +47,6 @@ fn a_caller_that_has_to_unlock_is_challenged_until_it_has() {
         Err(ManagerError::Challenge(_))
     ));
     assert!(matches!(
-        bus.client.set_pam_service_enabled("polkit-1", true),
-        Err(ManagerError::Challenge(_))
-    ));
-    assert!(matches!(
         bus.client.test_recognition(UID),
         Err(ManagerError::Challenge(_))
     ));
