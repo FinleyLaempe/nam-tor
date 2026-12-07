@@ -50,13 +50,17 @@ impl FaceEmbedder {
     }
 }
 
+/// The SFace input: the grey crop in all three channels, as raw 0-255 pixel
+/// values. OpenCV's reference (`FaceRecognizerSF::feature`) feeds it
+/// `blobFromImage(crop, 1, (112, 112), (0, 0, 0), swapRB = true)`: no
+/// scaling, no mean. Scaled to [-1, 1] instead, every face looked nearly
+/// the same to the model and everybody matched everybody (issue #91).
 fn preprocess(crop: &[u8]) -> Vec<u8> {
     let mut input = vec![0f32; 3 * 112 * 112];
     for i in 0..112 * 112 {
-        let gray = if i < crop.len() { crop[i] as f32 } else { 0.0 };
-        let normalized = (gray - 127.5) / 127.5;
+        let gray = crop.get(i).map_or(0.0, |&v| f32::from(v));
         for c in 0..3 {
-            input[c * 112 * 112 + i] = normalized;
+            input[c * 112 * 112 + i] = gray;
         }
     }
     let mut bytes = Vec::with_capacity(input.len() * 4);
@@ -78,6 +82,31 @@ fn l2_normalize(v: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn input_values(bytes: &[u8]) -> Vec<f32> {
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        words.iter().map(|w| f32::from_le_bytes(*w)).collect()
+    }
+
+    /// Issue #91: SFace takes raw pixel values, repeated in its three
+    /// channel planes, exactly as OpenCV's reference prepares a grey crop.
+    #[test]
+    fn sface_gets_raw_pixel_values_in_every_channel() {
+        let mut crop = vec![0u8; 112 * 112];
+        crop[0] = 255;
+        crop[1] = 128;
+        crop[112 * 112 - 1] = 7;
+        let input = input_values(&preprocess(&crop));
+        assert_eq!(input.len(), 3 * 112 * 112);
+        for c in 0..3 {
+            let plane = &input[c * 112 * 112..(c + 1) * 112 * 112];
+            assert_eq!(plane[0], 255.0);
+            assert_eq!(plane[1], 128.0);
+            assert_eq!(plane[2], 0.0);
+            assert_eq!(plane[112 * 112 - 1], 7.0);
+        }
+    }
 
     #[test]
     fn l2_normalize_unit_length() {
