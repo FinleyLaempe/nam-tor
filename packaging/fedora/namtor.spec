@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -396,6 +396,12 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.0-1
+- Liveness: the learned check is now FLIR (Alibaba DAMO Academy, MIT),
+  trained on real infrared faces; it replaces the self-trained synthetic
+  model, which refused real faces. Model archive 0.2.0.
+- Printed-photo attacks are not yet measured on a real camera.
+
 * Sat Dec 05 2026 Nam-tor Project <namtor@example.invalid> - 0.4.1-1
 - Face recognition reads the profiles the settings app saves: in 0.4.0 no
   face enrolled through the app could be recognised, by the recognition
