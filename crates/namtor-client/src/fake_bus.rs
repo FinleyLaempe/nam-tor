@@ -8,7 +8,10 @@
 //! The fake can be scripted by method. A method is named as its interface
 //! without `org.namtor.` and its member, for example `Manager.DeleteProfile`,
 //! `Manager3.StartEnrollment` or `Access1.Unlock` (see [`FakeBus::set_delay`],
-//! [`FakeBus::set_failure`] and [`FakeBus::calls`]).
+//! [`FakeBus::set_failure`] and [`FakeBus::calls`]). `PamEdit` is the
+//! client's PAM editor, which in the app is pkexec rather than the bus (see
+//! [`crate::pam_edit`]); every client the fake hands out edits the fake's
+//! services instead.
 
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,6 +20,7 @@ use std::time::Duration;
 
 use crate::dbus_client::DbusManagerClient;
 use crate::fake::FakeManagerClient;
+use crate::pam_edit::PamEditor;
 use crate::types::{
     EnrollmentProgressV3, EnrollmentReviewV3, ManagerError, ManagerResult, PamServiceCompatibility,
     PamServiceInfo, ProfileInfo, ProtectionKeyKind, ProtectionStatus, RecognitionReport,
@@ -80,6 +84,11 @@ struct FakeState {
 /// Count a call, take as long as the script says, and fail if the script
 /// says so. The lock is not held while waiting.
 fn enter(state: &Mutex<FakeState>, method: &'static str) -> Result<(), FakeError> {
+    follow_script(state, method).map_err(FakeError::from)
+}
+
+/// [`enter`], for what is not on the bus.
+fn follow_script(state: &Mutex<FakeState>, method: &'static str) -> ManagerResult<()> {
     let (delay, failure) = {
         let mut s = state.lock().expect("fake state poisoned");
         *s.calls.entry(method).or_default() += 1;
@@ -91,7 +100,30 @@ fn enter(state: &Mutex<FakeState>, method: &'static str) -> Result<(), FakeError
     if let Some(delay) = delay {
         std::thread::sleep(delay);
     }
-    failure.map_or(Ok(()), |err| Err(err.into()))
+    failure.map_or(Ok(()), Err)
+}
+
+/// The pkexec editor's stand-in: it switches the fake's services. It needs
+/// no unlock, as pkexec asks for its own password.
+struct FakePamEditor {
+    state: Arc<Mutex<FakeState>>,
+}
+
+impl PamEditor for FakePamEditor {
+    fn set_enabled(&self, service_id: &str, enabled: bool) -> ManagerResult<()> {
+        follow_script(&self.state, "PamEdit")?;
+        let mut s = self.state.lock().expect("fake state poisoned");
+        match s.pam_services.iter_mut().find(|p| p.id == service_id) {
+            Some(p) if p.compatibility == PamServiceCompatibility::Unsupported => {
+                Err(ManagerError::Unsupported(service_id.to_string()))
+            }
+            Some(p) => {
+                p.enabled = enabled;
+                Ok(())
+            }
+            None => Err(ManagerError::NotFound(service_id.to_string())),
+        }
+    }
 }
 
 /// [`enter`], for a method that changes something: a caller that has to
@@ -152,19 +184,16 @@ impl FakeManagerV2 {
         Ok(s.pam_services.clone())
     }
 
-    fn set_pam_service_enabled(&self, service_id: &str, enabled: bool) -> Result<bool, FakeError> {
-        enter_unlocked(&self.state, "Manager2.SetPamServiceEnabled")?;
-        let mut s = self.state.lock().expect("fake state poisoned");
-        match s.pam_services.iter_mut().find(|p| p.id == service_id) {
-            Some(p) if p.compatibility == PamServiceCompatibility::Unsupported => {
-                Err(FakeError::Unsupported(service_id.to_string()))
-            }
-            Some(p) => {
-                p.enabled = enabled;
-                Ok(true)
-            }
-            None => Err(FakeError::NotFound(service_id.to_string())),
-        }
+    /// Refused, as the daemon refuses it: it may not write /etc/pam.d.
+    fn set_pam_service_enabled(
+        &self,
+        _service_id: &str,
+        _enabled: bool,
+    ) -> Result<bool, FakeError> {
+        enter(&self.state, "Manager2.SetPamServiceEnabled")?;
+        Err(FakeError::State(
+            "the daemon does not edit PAM services".into(),
+        ))
     }
 
     fn get_protection_status(&self) -> Result<ProtectionStatus, FakeError> {
@@ -714,7 +743,13 @@ impl FakeBus {
     /// A second client on the same connection. Lets a test observe the effect
     /// of a call made by the client it handed to the code under test.
     pub fn observer(&self) -> DbusManagerClient {
-        DbusManagerClient::from_connection(self.client_conn.clone())
+        self.with_editor(DbusManagerClient::from_connection(self.client_conn.clone()))
+    }
+
+    fn with_editor(&self, client: DbusManagerClient) -> DbusManagerClient {
+        client.with_pam_editor(FakePamEditor {
+            state: Arc::clone(&self.state),
+        })
     }
 
     /// What an app does to reach the daemon, against this fake: a client on
@@ -725,7 +760,14 @@ impl FakeBus {
         &self,
     ) -> impl Fn() -> ManagerResult<DbusManagerClient> + Send + Sync + 'static {
         let conn = self.client_conn.clone();
-        move || DbusManagerClient::connect_over(conn.clone())
+        let state = Arc::clone(&self.state);
+        move || {
+            DbusManagerClient::connect_over(conn.clone()).map(|client| {
+                client.with_pam_editor(FakePamEditor {
+                    state: Arc::clone(&state),
+                })
+            })
+        }
     }
 
     /// A counter of the `Preview1.GetFrame` calls answered so far. Whether a
@@ -923,7 +965,11 @@ impl FakeBus {
         let server = rx
             .recv()
             .map_err(|e| zbus::Error::Failure(e.to_string()))??;
-        let client = DbusManagerClient::from_connection(client_conn.clone());
+        let client = DbusManagerClient::from_connection(client_conn.clone()).with_pam_editor(
+            FakePamEditor {
+                state: Arc::clone(&state),
+            },
+        );
         Ok(Self {
             server,
             client,

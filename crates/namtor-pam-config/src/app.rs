@@ -16,8 +16,47 @@ use std::process::ExitCode;
 
 use crate::{
     disable_all_services, disable_service, enable_service, migrate, purge, restore_service,
-    snapshot, validate, EditOptions, NamtorControl, ValidationStatus,
+    snapshot, validate, EditError, EditOptions, NamtorControl, ValidationStatus,
 };
+
+/// Exit statuses of `enable`, `disable` and `restore`, one per kind of
+/// refusal. The settings app runs the editor through pkexec (the daemon may
+/// not write /etc/pam.d), and these let it tell a service that cannot take
+/// face authentication from a file that changed underneath the edit without
+/// reading the message.
+pub mod exit {
+    /// Any failure without a status of its own.
+    pub const FAILED: u8 = 1;
+    /// The arguments did not parse.
+    pub const USAGE: u8 = 2;
+    /// The service's PAM stack cannot take the namtor block, or its id is
+    /// not a service id.
+    pub const UNSUPPORTED: u8 = 3;
+    /// There is no such service.
+    pub const NOT_FOUND: u8 = 4;
+    /// The file was edited by something else since namtor last wrote it.
+    pub const CONFLICT: u8 = 5;
+    /// The edit failed and the file was put back.
+    pub const ROLLBACK: u8 = 6;
+}
+
+/// The exit status that reports `e`.
+fn exit_status(e: &EditError) -> u8 {
+    match e {
+        EditError::InvalidServiceId(_)
+        | EditError::SymlinkRejected(_)
+        | EditError::NoAuthLines(_)
+        | EditError::NoPasswordFallback(_)
+        | EditError::DenyBeforeBlock(_)
+        | EditError::DenyBeforePassword(_)
+        | EditError::UnsafeControlField(_)
+        | EditError::ModuleNotFound => exit::UNSUPPORTED,
+        EditError::TargetMissing(_) => exit::NOT_FOUND,
+        EditError::StaleEdit(_) => exit::CONFLICT,
+        EditError::BackupChecksumMismatch(_) | EditError::CrashInjected(_) => exit::ROLLBACK,
+        EditError::Io(_) | EditError::Registry(_) => exit::FAILED,
+    }
+}
 
 const LIFECYCLE_ACTIONS: &[&str] = &["snapshot", "validate", "migrate", "disable-all", "purge"];
 
@@ -159,7 +198,7 @@ pub fn main(argv: Vec<String>) -> ExitCode {
         }
         Err(e) => {
             eprintln!("{prog}: {action} {service}: FAILED: {e}");
-            ExitCode::from(1)
+            ExitCode::from(exit_status(&e))
         }
     }
 }

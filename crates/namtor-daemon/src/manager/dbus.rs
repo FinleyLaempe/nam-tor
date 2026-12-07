@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! v2 `org.namtor.Manager2` D-Bus service (spec §9.1, plan task 11).
 //!
-//! PAM service inventory and toggle operations over the system bus.
-//! Polkit `org.namtor.configure-pam` gates every mutating operation.
-//! Forged service IDs are rejected by the transactional editor's
-//! `validate_service_id`. Vanished senders fail closed (empty bus_name
-//! -> Denied). No biometric material crosses this surface — asserted by
-//! the privacy scan in [`crate::manager::contract`].
+//! PAM service inventory over the system bus. `SetPamServiceEnabled` stays
+//! in the frozen contract and is refused: the daemon runs as `namtor` with a
+//! read-only /etc and may not change the authentication stack, so the app
+//! runs `namtor pam-edit` as root through pkexec (issue #89). No biometric
+//! material crosses this surface — asserted by the privacy scan in
+//! [`crate::manager::contract`].
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,8 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use namtor_pam_config::{
-    classify_service, disable_service, enable_service, scan_pamd, EditError, EditOptions,
-    PamServiceCompatibility as PcmCompat, PamServiceInfo as PcmInfo,
+    classify_service, scan_pamd, PamServiceCompatibility as PcmCompat, PamServiceInfo as PcmInfo,
 };
 
 use std::collections::HashMap;
@@ -113,9 +112,12 @@ impl From<crate::dbus::ManagerDBusError> for Manager2DBusError {
 /// v2 signals emitted by the `org.namtor.Manager2` interface.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PamSignal {
-    PamServicesChanged(Vec<PamServiceInfo>),
     ProtectionStatusChanged(ProtectionStatus),
 }
+
+/// Why `SetPamServiceEnabled` is refused, in the words the caller sees.
+pub const PAM_EDIT_ELSEWHERE: &str = "the daemon does not edit /etc/pam.d; \
+     run `pkexec namtor pam-edit enable|disable --service <id>` (the settings app does)";
 
 /// v2 D-Bus-exposed PAM management API. Method names mirror the frozen
 /// v2 contract in [`contract::method_v2`] 1:1.
@@ -130,63 +132,25 @@ pub trait PamApi {
     fn get_protection_status(&self, peer: &PeerIdentity) -> Result<ProtectionStatus, PamApiError>;
 }
 
-/// Reference `org.namtor.Manager2` service backed by the transactional
-/// PAM editor and the encrypted template store.
-pub struct Manager2Service<P: PolkitAuthority> {
-    polkit: P,
+/// Reference `org.namtor.Manager2` service: the PAM inventory, read from
+/// /etc/pam.d, and the encrypted template store's protection status.
+pub struct Manager2Service {
     store: Arc<dyn ProfileStore>,
     pamd_root: PathBuf,
-    registry_root: PathBuf,
-    module_root: PathBuf,
     signals: Mutex<Vec<PamSignal>>,
 }
 
-impl<P: PolkitAuthority> Manager2Service<P> {
-    pub fn new(
-        polkit: P,
-        store: Arc<dyn ProfileStore>,
-        pamd_root: PathBuf,
-        registry_root: PathBuf,
-    ) -> Self {
+impl Manager2Service {
+    pub fn new(store: Arc<dyn ProfileStore>, pamd_root: PathBuf) -> Self {
         Self {
-            polkit,
             store,
             pamd_root,
-            registry_root,
-            module_root: PathBuf::from("/"),
             signals: Mutex::new(Vec::new()),
-        }
-    }
-
-    /// Point the `pam_namtor.so` preflight at a staging root instead of `/`.
-    /// Production uses `/`; only tests and staged installs move it.
-    pub fn with_module_root(mut self, root: PathBuf) -> Self {
-        self.module_root = root;
-        self
-    }
-
-    fn authz(&self, action_id: &str, peer: &PeerIdentity) -> Result<(), PamApiError> {
-        match self.polkit.check(action_id, peer, 0) {
-            AuthzDecision::Allowed => Ok(()),
-            AuthzDecision::Challenge => Err(PamApiError::Challenge(action_id.into())),
-            AuthzDecision::Denied => Err(PamApiError::Denied {
-                action: action_id.into(),
-            }),
         }
     }
 
     pub fn drain_signals(&self) -> Vec<PamSignal> {
         std::mem::take(&mut *lock(&self.signals))
-    }
-
-    fn edit_options(&self) -> EditOptions {
-        EditOptions::new(self.pamd_root.clone(), self.registry_root.clone())
-            .with_module_root(self.module_root.clone())
-    }
-
-    fn push_pam_services_changed(&self) {
-        let services = self.scan_services();
-        lock(&self.signals).push(PamSignal::PamServicesChanged(services));
     }
 
     fn scan_services(&self) -> Vec<PamServiceInfo> {
@@ -205,31 +169,18 @@ impl<P: PolkitAuthority> Manager2Service<P> {
     }
 }
 
-impl<P: PolkitAuthority> PamApi for Manager2Service<P> {
+impl PamApi for Manager2Service {
     fn list_pam_services(&self, _peer: &PeerIdentity) -> Result<Vec<PamServiceInfo>, PamApiError> {
         Ok(self.scan_services())
     }
 
     fn set_pam_service_enabled(
         &self,
-        peer: &PeerIdentity,
-        service_id: &str,
-        enabled: bool,
+        _peer: &PeerIdentity,
+        _service_id: &str,
+        _enabled: bool,
     ) -> Result<bool, PamApiError> {
-        self.authz(action::CONFIGURE_PAM, peer)?;
-        let opts = self.edit_options();
-        let outcome = if enabled {
-            enable_service(service_id, &opts)
-        } else {
-            disable_service(service_id, &opts)
-        };
-        match outcome {
-            Ok(_) => {
-                self.push_pam_services_changed();
-                Ok(true)
-            }
-            Err(e) => Err(map_edit_error(e)),
-        }
+        Err(PamApiError::State(PAM_EDIT_ELSEWHERE.into()))
     }
 
     fn get_protection_status(&self, _peer: &PeerIdentity) -> Result<ProtectionStatus, PamApiError> {
@@ -252,31 +203,6 @@ fn pcm_to_contract_compat(c: PcmCompat) -> PamServiceCompatibility {
         PcmCompat::Safe => PamServiceCompatibility::Safe,
         PcmCompat::Unsupported => PamServiceCompatibility::Unsupported,
         PcmCompat::Risky => PamServiceCompatibility::Risky,
-    }
-}
-
-/// Map a transactional-editor [`EditError`] to a v2 [`PamApiError`].
-/// Forged IDs -> `Unsupported`; stale external edits -> `Conflict`;
-/// checksum/crash failures -> `Rollback`; unsafe stack shapes ->
-/// `Unsupported`; I/O and registry failures -> `State`.
-fn map_edit_error(e: EditError) -> PamApiError {
-    match e {
-        EditError::InvalidServiceId(s) => {
-            PamApiError::Unsupported(format!("invalid service id: {s}"))
-        }
-        EditError::SymlinkRejected(s) => PamApiError::Unsupported(format!("symlink rejected: {s}")),
-        EditError::TargetMissing(s) => PamApiError::NotFound(s),
-        EditError::NoAuthLines(_)
-        | EditError::NoPasswordFallback(_)
-        | EditError::DenyBeforeBlock(_)
-        | EditError::DenyBeforePassword(_)
-        | EditError::UnsafeControlField(_)
-        | EditError::ModuleNotFound => PamApiError::Unsupported(e.to_string()),
-        EditError::BackupChecksumMismatch(s) => PamApiError::Rollback(s),
-        EditError::StaleEdit(s) => PamApiError::Conflict(s),
-        EditError::CrashInjected(s) => PamApiError::Rollback(s),
-        EditError::Io(s) => PamApiError::State(format!("io: {s}")),
-        EditError::Registry(s) => PamApiError::State(format!("registry: {s}")),
     }
 }
 
@@ -1403,7 +1329,6 @@ mod tests {
     use crate::manager::contract;
     use crate::manager::polkit::StubPolkit;
     use crate::manager::store::NullProfileStore;
-    use namtor_pam_config::Registry;
     use std::fs;
     use tempfile::TempDir;
 
@@ -1415,45 +1340,14 @@ mod tests {
         PeerIdentity::for_testing(uid, String::new())
     }
 
-    /// Stage a stub `pam_namtor.so` so `enable` passes its module preflight,
-    /// and return the root to hand to `with_module_root`. `pamd` is
-    /// `<tmp>/pam.d`, so its parent is the staging root.
-    fn stage_module_for(pamd: &std::path::Path) -> PathBuf {
-        let root = pamd.parent().expect("pamd has a parent").to_path_buf();
-        let dir = root.join("usr/lib/security");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("pam_namtor.so"), b"").unwrap();
-        root
-    }
-
     fn write_service(dir: &std::path::Path, id: &str) {
         let content = "#%PAM-1.0\nauth required pam_unix.so\naccount required pam_unix.so\npassword required pam_unix.so\nsession required pam_unix.so\n";
         fs::write(dir.join(id), content).unwrap();
     }
 
-    fn new_svc(pamd: &std::path::Path, registry: &std::path::Path) -> Manager2Service<StubPolkit> {
+    fn new_svc(pamd: &std::path::Path) -> Manager2Service {
         let store: Arc<dyn ProfileStore> = Arc::new(NullProfileStore);
-        Manager2Service::new(
-            StubPolkit,
-            store,
-            pamd.to_path_buf(),
-            registry.to_path_buf(),
-        )
-        .with_module_root(stage_module_for(pamd))
-    }
-
-    fn new_svc_fail_closed(
-        pamd: &std::path::Path,
-        registry: &std::path::Path,
-    ) -> Manager2Service<crate::manager::polkit::SystemPolkit> {
-        let store: Arc<dyn ProfileStore> = Arc::new(NullProfileStore);
-        Manager2Service::new(
-            crate::manager::polkit::SystemPolkit::for_testing(),
-            store,
-            pamd.to_path_buf(),
-            registry.to_path_buf(),
-        )
-        .with_module_root(stage_module_for(pamd))
+        Manager2Service::new(store, pamd.to_path_buf())
     }
 
     // ---- Guidance wire serialization ----
@@ -1519,12 +1413,11 @@ mod tests {
     fn list_pam_services_returns_classified_inventory() {
         let tmp = TempDir::new().unwrap();
         let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
         fs::create_dir_all(&pamd).unwrap();
         write_service(&pamd, "gdm-password");
         write_service(&pamd, "sudo");
 
-        let svc = new_svc(&pamd, &registry);
+        let svc = new_svc(&pamd);
         let services = svc.list_pam_services(&peer(1000)).unwrap();
         assert_eq!(services.len(), 2);
         let gdm = services.iter().find(|s| s.id == "gdm-password").unwrap();
@@ -1536,42 +1429,42 @@ mod tests {
     fn list_pam_services_empty_dir_returns_empty() {
         let tmp = TempDir::new().unwrap();
         let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
         fs::create_dir_all(&pamd).unwrap();
 
-        let svc = new_svc(&pamd, &registry);
+        let svc = new_svc(&pamd);
         let services = svc.list_pam_services(&peer(1000)).unwrap();
         assert!(services.is_empty());
     }
 
+    // ---- SetPamServiceEnabled: refused (issue #89) ----
+
+    /// The daemon may not write /etc/pam.d, so it does not try, for anybody:
+    /// the refusal says where the edit is done and the file is untouched.
     #[test]
-    fn list_pam_services_no_polkit_required() {
+    fn set_pam_service_enabled_is_refused_and_touches_nothing() {
         let tmp = TempDir::new().unwrap();
         let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
         fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
+        write_service(&pamd, "sudo");
+        let before = fs::read(pamd.join("sudo")).unwrap();
 
-        let svc = new_svc_fail_closed(&pamd, &registry);
-        let services = svc.list_pam_services(&peer(1000)).unwrap();
-        assert!(!services.is_empty());
-    }
-
-    // ---- SetPamServiceEnabled: authorization ----
-
-    #[test]
-    fn set_pam_service_enabled_denied_for_non_admin() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(1000), "gdm-password", true)
-            .unwrap_err();
-        assert!(matches!(err, PamApiError::Denied { .. }));
+        let svc = new_svc(&pamd);
+        for uid in [0, 1000] {
+            let err = svc
+                .set_pam_service_enabled(&peer(uid), "sudo", true)
+                .unwrap_err();
+            assert!(
+                matches!(&err, PamApiError::State(m) if m.contains("pam-edit")),
+                "uid {uid}: {err:?}"
+            );
+        }
+        assert_eq!(fs::read(pamd.join("sudo")).unwrap(), before);
+        let names: Vec<_> = fs::read_dir(&pamd)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["sudo"], "no lock, backup or checksum file either");
+        assert!(svc.drain_signals().is_empty());
     }
 
     /// An authority that records what it is asked and told. Asked to
@@ -1652,291 +1545,15 @@ mod tests {
     }
 
     #[test]
-    fn set_pam_service_enabled_challenged_when_polkit_says_challenge() {
-        struct ChallengePolkit;
-        impl PolkitAuthority for ChallengePolkit {
-            fn check(&self, _a: &str, _p: &PeerIdentity, _t: u32) -> AuthzDecision {
-                AuthzDecision::Challenge
-            }
-        }
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let store: Arc<dyn ProfileStore> = Arc::new(NullProfileStore);
-        let module_root = stage_module_for(&pamd);
-        let svc = Manager2Service::new(ChallengePolkit, store, pamd, registry)
-            .with_module_root(module_root);
-        let err = svc
-            .set_pam_service_enabled(&peer(1000), "gdm-password", true)
-            .unwrap_err();
-        assert!(matches!(err, PamApiError::Challenge(_)));
-    }
-
-    #[test]
-    fn set_pam_service_enabled_allowed_for_root() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let ok = svc
-            .set_pam_service_enabled(&peer(0), "gdm-password", true)
-            .unwrap();
-        assert!(ok);
-    }
-
-    // ---- SetPamServiceEnabled: vanished sender fails closed ----
-
-    #[test]
-    fn set_pam_service_enabled_vanished_sender_denied() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc_fail_closed(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer_no_bus(0), "gdm-password", true)
-            .unwrap_err();
-        assert!(
-            matches!(err, PamApiError::Denied { .. }),
-            "vanished sender must deny even for root, got {err:?}"
-        );
-    }
-
-    /// With no polkit to ask, nobody can unlock — and root needs no unlock
-    /// (`sudo namtor-cli …`).
-    #[test]
-    fn set_pam_service_enabled_without_polkitd_is_for_root_only() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc_fail_closed(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(1000), "gdm-password", true)
-            .unwrap_err();
-        assert!(
-            matches!(err, PamApiError::Challenge(_)),
-            "a caller that has not unlocked must be challenged, got {err:?}"
-        );
-
-        let as_root = svc.set_pam_service_enabled(&peer(0), "gdm-password", true);
-        assert!(
-            !matches!(
-                as_root,
-                Err(PamApiError::Denied { .. } | PamApiError::Challenge(_))
-            ),
-            "root must get past authorization, got {as_root:?}"
-        );
-    }
-
-    #[test]
-    fn set_pam_service_enabled_forged_traversal_id_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(0), "../etc/passwd", true)
-            .unwrap_err();
-        assert!(
-            matches!(err, PamApiError::Unsupported(ref s) if s.contains("invalid service id")),
-            "traversal ID must be Unsupported, got {err:?}"
-        );
-    }
-
-    #[test]
-    fn set_pam_service_enabled_forged_dotfile_id_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(0), ".hidden", true)
-            .unwrap_err();
-        assert!(matches!(err, PamApiError::Unsupported(_)));
-    }
-
-    #[test]
-    fn set_pam_service_enabled_forged_slash_id_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(0), "foo/bar", true)
-            .unwrap_err();
-        assert!(matches!(err, PamApiError::Unsupported(_)));
-    }
-
-    #[test]
-    fn set_pam_service_enabled_empty_id_rejected() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc.set_pam_service_enabled(&peer(0), "", true).unwrap_err();
-        assert!(matches!(err, PamApiError::Unsupported(_)));
-    }
-
-    #[test]
-    fn set_pam_service_enabled_nonexistent_service_returns_not_found() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let err = svc
-            .set_pam_service_enabled(&peer(0), "nonexistent", true)
-            .unwrap_err();
-        assert!(matches!(err, PamApiError::NotFound(_)));
-    }
-
-    // ---- SetPamServiceEnabled: enable/disable round-trip ----
-
-    #[test]
-    fn enable_then_disable_round_trips() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        let root = peer(0);
-
-        let ok = svc
-            .set_pam_service_enabled(&root, "gdm-password", true)
-            .unwrap();
-        assert!(ok);
-
-        let services = svc.list_pam_services(&root).unwrap();
-        let gdm = services.iter().find(|s| s.id == "gdm-password").unwrap();
-        assert!(gdm.enabled);
-
-        let ok = svc
-            .set_pam_service_enabled(&root, "gdm-password", false)
-            .unwrap();
-        assert!(ok);
-
-        let services = svc.list_pam_services(&root).unwrap();
-        let gdm = services.iter().find(|s| s.id == "gdm-password").unwrap();
-        assert!(!gdm.enabled);
-    }
-
-    #[test]
-    fn kde_face_enable_disable_cycle() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "kde-face");
-
-        let svc = new_svc(&pamd, &registry);
-        let root = peer(0);
-
-        let services = svc.list_pam_services(&root).unwrap();
-        let kde = services.iter().find(|s| s.id == "kde-face").unwrap();
-        assert!(!kde.enabled);
-        assert_eq!(kde.compatibility, PamServiceCompatibility::Safe);
-
-        assert!(svc
-            .set_pam_service_enabled(&root, "kde-face", true)
-            .unwrap());
-        let services = svc.list_pam_services(&root).unwrap();
-        let kde = services.iter().find(|s| s.id == "kde-face").unwrap();
-        assert!(kde.enabled);
-
-        assert!(svc
-            .set_pam_service_enabled(&root, "kde-face", false)
-            .unwrap());
-        let services = svc.list_pam_services(&root).unwrap();
-        let kde = services.iter().find(|s| s.id == "kde-face").unwrap();
-        assert!(!kde.enabled);
-    }
-
-    // ---- PamServicesChanged signal ----
-
-    #[test]
-    fn set_pam_service_enabled_emits_pam_services_changed() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc = new_svc(&pamd, &registry);
-        svc.set_pam_service_enabled(&peer(0), "gdm-password", true)
-            .unwrap();
-
-        let signals = svc.drain_signals();
-        assert_eq!(signals.len(), 1);
-        match &signals[0] {
-            PamSignal::PamServicesChanged(services) => {
-                let gdm = services.iter().find(|s| s.id == "gdm-password").unwrap();
-                assert!(gdm.enabled);
-            }
-            other => panic!("expected PamServicesChanged, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn list_pam_services_does_not_emit_signal() {
         let tmp = TempDir::new().unwrap();
         let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
         fs::create_dir_all(&pamd).unwrap();
         write_service(&pamd, "gdm-password");
 
-        let svc = new_svc(&pamd, &registry);
+        let svc = new_svc(&pamd);
         let _ = svc.list_pam_services(&peer(1000)).unwrap();
         assert!(svc.drain_signals().is_empty());
-    }
-
-    // ---- Restart preserves registry ----
-
-    #[test]
-    fn restart_preserves_registry() {
-        let tmp = TempDir::new().unwrap();
-        let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
-        fs::create_dir_all(&pamd).unwrap();
-        write_service(&pamd, "gdm-password");
-
-        let svc1 = new_svc(&pamd, &registry);
-        svc1.set_pam_service_enabled(&peer(0), "gdm-password", true)
-            .unwrap();
-
-        let reg = Registry::load(&registry).unwrap();
-        assert!(reg.is_enabled("gdm-password"));
-
-        let svc2 = new_svc(&pamd, &registry);
-        let services = svc2.list_pam_services(&peer(0)).unwrap();
-        let gdm = services.iter().find(|s| s.id == "gdm-password").unwrap();
-        assert!(gdm.enabled, "registry must persist across restart");
     }
 
     // ---- GetProtectionStatus ----
@@ -1945,10 +1562,9 @@ mod tests {
     fn get_protection_status_returns_store_status() {
         let tmp = TempDir::new().unwrap();
         let pamd = tmp.path().join("pam.d");
-        let registry = tmp.path().join("registry");
         fs::create_dir_all(&pamd).unwrap();
 
-        let svc = new_svc(&pamd, &registry);
+        let svc = new_svc(&pamd);
         let status = svc.get_protection_status(&peer(1000)).unwrap();
         assert_eq!(status.sealing, contract::ProtectionKeyKind::Software);
         assert!(!status.warning.is_empty());
@@ -1968,50 +1584,6 @@ mod tests {
     fn v2_contract_constants_unchanged() {
         assert_eq!(contract::API_VERSION_V2, 2);
         assert_eq!(contract::INTERFACE_V2, "org.namtor.Manager2");
-    }
-
-    #[test]
-    fn error_mapping_covers_all_edit_errors() {
-        assert!(matches!(
-            map_edit_error(EditError::InvalidServiceId("x".into())),
-            PamApiError::Unsupported(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::SymlinkRejected("x".into())),
-            PamApiError::Unsupported(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::TargetMissing("x".into())),
-            PamApiError::NotFound(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::NoAuthLines("x".into())),
-            PamApiError::Unsupported(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::BackupChecksumMismatch("x".into())),
-            PamApiError::Rollback(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::StaleEdit("x".into())),
-            PamApiError::Conflict(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::CrashInjected("x".into())),
-            PamApiError::Rollback(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::Io("x".into())),
-            PamApiError::State(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::Registry("x".into())),
-            PamApiError::State(_)
-        ));
-        assert!(matches!(
-            map_edit_error(EditError::ModuleNotFound),
-            PamApiError::Unsupported(_)
-        ));
     }
 
     #[test]

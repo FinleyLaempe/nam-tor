@@ -704,13 +704,9 @@ fn start_manager_bus(
         polkit.clone(),
         profile_store.clone(),
     ));
-    let pamd_root = std::path::PathBuf::from("/etc/pam.d");
-    let registry_root = std::path::PathBuf::from("/var/lib/namtor");
     let svc2 = Arc::new(Manager2Service::new(
-        polkit.clone(),
         profile_store.clone(),
-        pamd_root,
-        registry_root,
+        std::path::PathBuf::from("/etc/pam.d"),
     ));
     // Without these factories `StartEnrollment` creates a session whose
     // first pump fails with "no capture source for session" — which is what

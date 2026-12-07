@@ -10,6 +10,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 namtor-proto = { path = "../namtor-proto" }
+namtor-pam-config = { path = "../namtor-pam-config" }
 
 [dev-dependencies]
 tempfile = { workspace = true }

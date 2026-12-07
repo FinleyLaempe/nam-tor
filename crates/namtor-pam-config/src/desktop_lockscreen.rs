@@ -17,8 +17,9 @@
 //! ## Ordering guarantee (callers MUST preserve this)
 //!
 //! Face unlock on the lock screen is two coupled state changes: the PAM
-//! service (`kde-face` under `/etc/pam.d`, toggled through the daemon's
-//! `SetPamServiceEnabled` D-Bus method) and this file. **The PAM toggle
+//! service (`kde-face` under `/etc/pam.d`, toggled by `namtor pam-edit`
+//! run as root through pkexec; the daemon may not write /etc/pam.d) and this
+//! file. **The PAM toggle
 //! runs first and the file is written only if it succeeded.** If the PAM
 //! call fails, `kscreenlockerrc` must be left untouched, so the file never
 //! advertises an authenticator that PAM cannot satisfy. Disabling reverses

@@ -22,6 +22,7 @@ use std::time::Duration;
 use zbus::blocking::Connection;
 
 use crate::client::ManagerClient;
+use crate::pam_edit::{PamEditor, Pkexec};
 use crate::types::{
     EnrollmentProgress, EnrollmentProgressV3, EnrollmentReviewV3, ManagerError, ManagerResult,
     PamServiceInfo, PreviewFrame, ProfileId, ProfileInfo, ProtectionStatus, RecognitionReport,
@@ -81,6 +82,9 @@ pub struct DbusManagerClient {
     /// Latest progress signal per session id, populated by the signal
     /// listener and drained by `poll_progress`.
     progress_cache: Mutex<HashMap<String, EnrollmentProgress>>,
+    /// What `set_pam_service_enabled` runs: not the daemon, which may not
+    /// write /etc/pam.d (see [`crate::pam_edit`]).
+    pam_editor: Box<dyn PamEditor>,
 }
 
 impl DbusManagerClient {
@@ -191,7 +195,14 @@ impl DbusManagerClient {
         Self {
             conn,
             progress_cache: Mutex::new(HashMap::new()),
+            pam_editor: Box::new(Pkexec::default()),
         }
+    }
+
+    /// Switch PAM services with `editor` instead of pkexec.
+    pub fn with_pam_editor(mut self, editor: impl PamEditor + 'static) -> Self {
+        self.pam_editor = Box::new(editor);
+        self
     }
 
     fn call<R, B>(&self, method: &str, body: &B) -> ManagerResult<R>
@@ -457,7 +468,9 @@ impl ManagerClient for DbusManagerClient {
     }
 
     fn set_pam_service_enabled(&self, service_id: &str, enabled: bool) -> ManagerResult<bool> {
-        self.call_v2::<bool, _>("SetPamServiceEnabled", &(service_id.to_string(), enabled))
+        self.pam_editor
+            .set_enabled(service_id, enabled)
+            .map(|()| true)
     }
 
     fn get_protection_status(&self) -> ManagerResult<ProtectionStatus> {

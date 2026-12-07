@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! The switches on the Authentication page, in the app: each one changes the
-//! PAM configuration through the daemon, which edits files and may take its
-//! time over it.
+//! PAM configuration through the PAM editor (pkexec, behind a password
+//! dialog, in the app; the fake's stand-in here), which may take its time.
 //!
 //! The component's own logic — one call per press, the confirmation for a
 //! high-impact service, the switch following what the daemon reports — is
 //! tested in `ui_bug_fixes.rs` against the in-memory fake. Here it is the
-//! app's side: the call is made off the GTK thread (issue #45), and a window
-//! the daemon has forgotten is offered the unlock instead of an error.
+//! app's side: the call is made off the GTK thread (issue #45).
 
 mod common;
 
@@ -93,7 +92,7 @@ fn a_slow_service_change_does_not_freeze_the_window() {
     common::run_gtk_test(|| {
         let bus = FakeBus::spawn().expect("spawn fake bus");
         let rc = open_app(&bus, "slow");
-        bus.set_delay("Manager2.SetPamServiceEnabled", SLOW);
+        bus.set_delay("PamEdit", SLOW);
         let switch = switch_of(&rc, SAFE);
         assert!(!switch.is_active());
 
@@ -111,9 +110,7 @@ fn a_slow_service_change_does_not_freeze_the_window() {
         // one thread, and a question from here would wait behind the change
         // and hold this loop up by itself.
         assert!(
-            common::pump_until(common::SETTLE, || {
-                bus.calls("Manager2.SetPamServiceEnabled") == 1
-            }),
+            common::pump_until(common::SETTLE, || { bus.calls("PamEdit") == 1 }),
             "the daemon was never asked"
         );
         assert!(
@@ -134,11 +131,7 @@ fn a_slow_service_change_does_not_freeze_the_window() {
         );
         common::pump_for(Duration::from_millis(100));
         assert!(switch_of(&rc, SAFE).is_active(), "the switch shows it");
-        assert_eq!(
-            bus.calls("Manager2.SetPamServiceEnabled"),
-            1,
-            "one press, one call"
-        );
+        assert_eq!(bus.calls("PamEdit"), 1, "one press, one call");
         assert!(
             open_dialog(&rc, "").is_none(),
             "and nothing to confirm or report"
@@ -155,7 +148,7 @@ fn a_refused_service_change_puts_the_switch_back_and_says_why() {
         let bus = FakeBus::spawn().expect("spawn fake bus");
         let rc = open_app(&bus, "refused");
         bus.set_failure(
-            "Manager2.SetPamServiceEnabled",
+            "PamEdit",
             Some(ManagerError::Rollback(
                 "the PAM file could not be written".into(),
             )),
@@ -179,7 +172,7 @@ fn a_refused_service_change_puts_the_switch_back_and_says_why() {
             "the switch is back on what is configured"
         );
         assert!(!enabled(&bus, SAFE));
-        assert_eq!(bus.calls("Manager2.SetPamServiceEnabled"), 1);
+        assert_eq!(bus.calls("PamEdit"), 1);
         dialog.close();
         assert!(rc.try_borrow_mut().is_ok());
     });
@@ -201,7 +194,7 @@ fn a_high_impact_service_is_applied_only_after_it_is_confirmed() {
             common::pump_until(common::SETTLE, || open_dialog(&rc, "high-impact").is_some()),
             "the confirmation never came up"
         );
-        assert_eq!(bus.calls("Manager2.SetPamServiceEnabled"), 0);
+        assert_eq!(bus.calls("PamEdit"), 0);
         let dialog = open_dialog(&rc, "high-impact").expect("the dialog");
         dialog.response("cancel");
         assert!(common::pump_until(common::SETTLE, || !dialog.is_visible()));
@@ -210,7 +203,7 @@ fn a_high_impact_service_is_applied_only_after_it_is_confirmed() {
             "not confirmed: the switch is off again"
         );
         common::pump_for(Duration::from_millis(100));
-        assert_eq!(bus.calls("Manager2.SetPamServiceEnabled"), 0);
+        assert_eq!(bus.calls("PamEdit"), 0);
         assert!(!enabled(&bus, HIGH_IMPACT));
 
         // Confirmed.
@@ -227,7 +220,7 @@ fn a_high_impact_service_is_applied_only_after_it_is_confirmed() {
         );
         common::pump_for(Duration::from_millis(100));
         assert!(switch_of(&rc, HIGH_IMPACT).is_active());
-        assert_eq!(bus.calls("Manager2.SetPamServiceEnabled"), 1);
+        assert_eq!(bus.calls("PamEdit"), 1);
         assert!(rc.try_borrow_mut().is_ok());
     });
 }
@@ -241,7 +234,7 @@ fn a_press_while_another_change_is_out_is_undone_on_the_switch() {
     common::run_gtk_test(|| {
         let bus = FakeBus::spawn().expect("spawn fake bus");
         let rc = open_app(&bus, "busy");
-        bus.set_delay("Manager2.SetPamServiceEnabled", SLOW);
+        bus.set_delay("PamEdit", SLOW);
 
         switch_of(&rc, SAFE).set_active(true);
         // Before the first has come back.
@@ -259,40 +252,6 @@ fn a_press_while_another_change_is_out_is_undone_on_the_switch() {
             "nothing was asked for it"
         );
         assert!(!enabled(&bus, HIGH_IMPACT));
-        assert_eq!(bus.calls("Manager2.SetPamServiceEnabled"), 1);
-    });
-}
-
-/// A window the daemon has forgotten (it was restarted) is offered the
-/// unlock, not an error dialog that says to reopen the app.
-#[test]
-fn a_service_change_while_locked_out_leads_to_the_locked_page() {
-    common::run_gtk_test(|| {
-        let bus = FakeBus::spawn().expect("spawn fake bus");
-        let rc = open_app(&bus, "lockedout");
-        bus.require_unlock();
-
-        switch_of(&rc, SAFE).set_active(true);
-
-        common::wait_for_text(&auth_page(&rc), "This window is locked again");
-        assert!(
-            open_dialog(&rc, "").is_none(),
-            "the locked page says it; a dialog on top would say it twice"
-        );
-        assert!(!enabled(&bus, SAFE));
-
-        common::press(&auth_page(&rc), "_Unlock");
-        assert!(
-            common::pump_until(common::SETTLE, || {
-                common::text_of(&auth_page(&rc)).contains("Authentication uses")
-            }),
-            "after the unlock the page is back:\n{}",
-            common::text_of(&auth_page(&rc))
-        );
-        switch_of(&rc, SAFE).set_active(true);
-        assert!(
-            common::pump_until(common::SETTLE, || enabled(&bus, SAFE)),
-            "repeated after the unlock, the change goes through"
-        );
+        assert_eq!(bus.calls("PamEdit"), 1);
     });
 }

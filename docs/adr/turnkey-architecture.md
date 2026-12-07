@@ -106,7 +106,12 @@ The user must:
 1. Open the native settings surface (GNOME or KDE).
 2. Enroll a face.
 3. Independently toggle each detected PAM service (gdm-password, sddm, sudo,
-   su, polkit, etc.) via the `SetPamServiceEnabled` D-Bus method.
+   su, polkit, etc.). The settings app runs `namtor pam-edit` as root through
+   pkexec (polkit action `org.namtor.pam-edit`, an administrator's password
+   each time). The daemon lists the services but refuses
+   `SetPamServiceEnabled`: it runs as `namtor` with a read-only /etc, and a
+   daemon able to edit the PAM stack could enable face authentication for
+   sudo and then approve itself (issue #89).
 
 Package install scripts (`postinst`, `namtor.install`, etc.) must NOT call
 `pam-install.sh` or edit any PAM file. The PAM scripts are available for
