@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.5.0
+Version:        0.5.1
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -396,6 +396,12 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.1-1
+- Choosing where face authentication is used (sudo, login, ...) works: the
+  settings app runs the PAM editor as root through pkexec, behind an
+  administrator's password. It failed with "read-only file system" because
+  the daemon, which may not write /etc/pam.d, tried to edit it (#89).
+
 * Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.0-1
 - Liveness: the learned check is now FLIR (Alibaba DAMO Academy, MIT),
   trained on real infrared faces; it replaces the self-trained synthetic
