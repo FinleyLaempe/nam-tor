@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.5.2
+Version:        0.5.3
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -396,6 +396,10 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.3-1
+- Face match threshold raised from 0.45 to 0.90: strict on purpose; a
+  genuine face in poorer light or at an angle falls back to the password.
+
 * Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.2-1
 - Security: face recognition told nobody apart. SFace was fed pixels
   scaled to [-1, 1] instead of 0-255, so every face matched every profile
