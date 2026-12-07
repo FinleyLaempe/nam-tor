@@ -10,8 +10,9 @@
 //! 2. `analyse`: reads every frame written there, pairs lit and unlit
 //!    frames as the verify engine does, and prints per pair what the daemon
 //!    would measure: detection, face share, the four analytic gates, and the
-//!    learned model's live probability on the whole frame (what the daemon
-//!    feeds it) and on square crops around the face.
+//!    learned model's live probability on the face crop the engine cuts from
+//!    the lit frame (`learned_pad::face_crop`, #82). It ends with a summary
+//!    per label.
 //!
 //! Frames of a face are biometric data. They stay in the directory the
 //! caller names; nothing here sends or keeps them anywhere else.
@@ -32,7 +33,9 @@ use namtor_capture::ir_uvc::{IrUvc, ParityPolicy, V4l2IrStream};
 use namtor_capture::source::{CaptureSource, SourceCaps, Spectrum};
 use namtor_pad::{mean_u8, run_analytic_pad, strobe_difference, PadConfig};
 use namtor_recog::RecognitionPipeline;
-use namtor_worker::learned_pad::{LearnedPadBackend, OnnxCpuLearnedPad};
+use namtor_worker::learned_pad::{
+    face_crop, LearnedPadBackend, OnnxCpuLearnedPad, VetoPolicy, LEARNED_PAD_INPUT,
+};
 
 // Shared with enrollment_live.rs, which uses the parts this file does not.
 #[allow(dead_code)]
@@ -166,51 +169,9 @@ fn read_shots(dir: &Path) -> Vec<Shot> {
         .collect()
 }
 
-/// A square crop of `d` around the face box, `scale` times the box's longer
-/// side, clipped to the frame. Returns the crop and its side.
-fn square_crop(d: &[f32], bbox: (u32, u32, u32, u32), scale: f32) -> (Vec<f32>, u32) {
-    let (x, y, w, h) = bbox;
-    let side = ((w.max(h) as f32) * scale).round().max(1.0) as i64;
-    let cx = i64::from(x) + i64::from(w) / 2;
-    let cy = i64::from(y) + i64::from(h) / 2;
-    let x0 = cx - side / 2;
-    let y0 = cy - side / 2;
-    let mut out = Vec::with_capacity((side * side) as usize);
-    for yy in y0..y0 + side {
-        for xx in x0..x0 + side {
-            let v = if (0..i64::from(IR_W)).contains(&xx) && (0..i64::from(IR_H)).contains(&yy) {
-                d[(yy as usize) * IR_W as usize + xx as usize]
-            } else {
-                0.0
-            };
-            out.push(v);
-        }
-    }
-    (out, side as u32)
-}
-
-/// `src` (`side` by `side`) shrunk to 80 by 80, each output pixel the mean
-/// of the source pixels it covers.
-fn area_80(src: &[f32], side: u32) -> Vec<f32> {
-    let n = side as usize;
-    let mut out = Vec::with_capacity(80 * 80);
-    for oy in 0..80usize {
-        let y0 = oy * n / 80;
-        let y1 = ((oy + 1) * n / 80).max(y0 + 1).min(n);
-        for ox in 0..80usize {
-            let x0 = ox * n / 80;
-            let x1 = ((ox + 1) * n / 80).max(x0 + 1).min(n);
-            let mut sum = 0.0f32;
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    sum += src[y * n + x];
-                }
-            }
-            out.push(sum / ((y1 - y0) * (x1 - x0)) as f32);
-        }
-    }
-    out
-}
+/// One label's pairs, then per pair with a face: analytic live, and the
+/// learned model's live probability.
+type Label = (String, usize, Vec<(bool, f32)>);
 
 #[test]
 #[ignore = "reads frames written by `capture`; run with NAMTOR_MEASURE_OUT and NAMTOR_MODELS_DIR"]
@@ -228,14 +189,16 @@ fn analyse() {
         (640, 640),
     )
     .expect("load the recognition pipeline");
-    let learned =
-        OnnxCpuLearnedPad::load(&models.join("minifasnet_pad.onnx")).expect("load the PAD model");
+    let learned = OnnxCpuLearnedPad::load(&models.join("flir_liveness.onnx"))
+        .expect("load the liveness model");
+    let live_min = VetoPolicy::default().live_min;
     let cfg = PadConfig::default();
 
     let shots = read_shots(&dir);
     println!(
-        "label  window pair  lit_mean dark_mean det   share  energy gradient specular radial    live    learned_full crop1.0 crop1.5 crop2.0 crop2.7 c2.7area"
+        "label  window pair  lit_mean dark_mean det   share  energy gradient specular radial    live  learned_live"
     );
+    let mut summary: Vec<Label> = Vec::new();
     let mut i = 0;
     while i + 1 < shots.len() {
         let (a, b) = (&shots[i], &shots[i + 1]);
@@ -249,20 +212,24 @@ fn analyse() {
             (b, a)
         };
         i += 2;
+        if summary.last().map(|e| e.0 != a.label).unwrap_or(true) {
+            summary.push((a.label.clone(), 0, Vec::new()));
+        }
+        if let Some(e) = summary.last_mut() {
+            e.1 += 1;
+        }
         let lit_mean = mean_u8(&on.data);
         let dark_mean = mean_u8(&off.data);
         let d = strobe_difference(&on.data, &off.data, IR_W, IR_H).expect("differential");
-        let learned_full = learned
-            .infer(&d, IR_W, IR_H)
-            .map(|r| r.live_probability)
-            .unwrap_or(f32::NAN);
-        let result = pipeline
+        let Some(result) = pipeline
             .process_frame(&on.data, IR_W, IR_H)
-            .expect("pipeline");
-        let Some(result) = result else {
+            .expect("pipeline")
+        else {
             println!(
-                "{:6} {:6} {:4} {lit_mean:8.1} {dark_mean:9.1} no face                                                      {learned_full:12.3}",
-                a.label, a.window, a.index / 2
+                "{:6} {:6} {:4} {lit_mean:8.1} {dark_mean:9.1} no face",
+                a.label,
+                a.window,
+                a.index / 2
             );
             continue;
         };
@@ -276,30 +243,21 @@ fn analyse() {
         let nose = Some(result.detection.landmarks.nose);
         let pad = run_analytic_pad(&d, IR_W, IR_H, lit_mean, Some(bbox), &cfg, nose)
             .expect("analytic pad");
-        let mut crops: Vec<f32> = [1.0f32, 1.5, 2.0, 2.7]
-            .iter()
-            .map(|&s| {
-                let (c, side) = square_crop(&d, bbox, s);
-                learned
-                    .infer(&c, side, side)
-                    .map(|r| r.live_probability)
-                    .unwrap_or(f32::NAN)
-            })
-            .collect();
-        let (c, side) = square_crop(&d, bbox, 2.7);
-        crops.push(
-            learned
-                .infer(&area_80(&c, side), 80, 80)
-                .map(|r| r.live_probability)
-                .unwrap_or(f32::NAN),
-        );
+        let crop = face_crop(&on.data, IR_W, IR_H, (fb.x, fb.y, fb.w, fb.h));
+        let learned_live = learned
+            .infer(&crop, LEARNED_PAD_INPUT, LEARNED_PAD_INPUT)
+            .map(|r| r.live_probability)
+            .unwrap_or(f32::NAN);
+        if let Some(e) = summary.last_mut() {
+            e.2.push((pad.live, learned_live));
+        }
         let radial = if pad.radial.undecided {
             format!("{:.3}?", pad.radial.raw)
         } else {
             format!("{:.3}", pad.radial.raw)
         };
         println!(
-            "{:6} {:6} {:4} {lit_mean:8.1} {dark_mean:9.1} {:.3} {share:.3}  {:6.3} {:8.3} {:8.3} {radial:9} {:5} {learned_full:12.3} {:7.3} {:7.3} {:7.3} {:7.3} {:7.3}",
+            "{:6} {:6} {:4} {lit_mean:8.1} {dark_mean:9.1} {:.3} {share:.3}  {:6.3} {:8.3} {:8.3} {radial:9} {:5} {learned_live:12.4}",
             a.label,
             a.window,
             a.index / 2,
@@ -308,11 +266,21 @@ fn analyse() {
             pad.gradient.raw,
             pad.specular.raw,
             pad.live,
-            crops[0],
-            crops[1],
-            crops[2],
-            crops[3],
-            crops[4],
         );
+    }
+
+    println!();
+    println!(
+        "label    pairs faces analytic_live learned_live(>={live_min}) learned_live median    min"
+    );
+    for (label, pairs, rows) in &summary {
+        let faces = rows.len();
+        let analytic = rows.iter().filter(|r| r.0).count();
+        let passed = rows.iter().filter(|r| r.0 && r.1 >= live_min).count();
+        let mut live: Vec<f32> = rows.iter().map(|r| r.1).collect();
+        live.sort_by(|a, b| a.total_cmp(b));
+        let median = live.get(live.len() / 2).copied().unwrap_or(f32::NAN);
+        let min = live.first().copied().unwrap_or(f32::NAN);
+        println!("{label:8} {pairs:5} {faces:5} {analytic:13} {passed:22} {median:19.4} {min:6.4}");
     }
 }

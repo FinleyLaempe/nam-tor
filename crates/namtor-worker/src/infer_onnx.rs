@@ -385,12 +385,12 @@ mod tests {
         };
         let yunet_loaded = backend.load(&yunet_spec).unwrap();
         assert_eq!(yunet_loaded.model_id, "yunet_2023mar");
-        let yunet_input: Vec<u8> = vec![0.0_f32; 320 * 320 * 3]
+        let yunet_input: Vec<u8> = vec![0.0_f32; 3 * 640 * 640]
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let yunet_out = backend
-            .run(&yunet_loaded, &yunet_input, &frame_ref(320 * 320 * 3 * 4))
+            .run(&yunet_loaded, &yunet_input, &frame_ref(3 * 640 * 640 * 4))
             .unwrap();
         assert!(!yunet_out.is_empty());
 
@@ -411,18 +411,18 @@ mod tests {
         assert_eq!(sface_out.len(), 128);
 
         let pad_spec = ModelSpec {
-            id: "minifasnet_pad".into(),
+            id: "flir_liveness".into(),
             quant: Quant::Fp32,
             sha256: [0; 32],
         };
         let pad_loaded = backend.load(&pad_spec).unwrap();
-        assert_eq!(pad_loaded.model_id, "minifasnet_pad");
-        let pad_input: Vec<u8> = vec![0.0_f32; 3 * 96 * 96]
+        assert_eq!(pad_loaded.model_id, "flir_liveness");
+        let pad_input: Vec<u8> = vec![0.0_f32; 3 * 112 * 112]
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
         let pad_out = backend
-            .run(&pad_loaded, &pad_input, &frame_ref(3 * 96 * 96 * 4))
+            .run(&pad_loaded, &pad_input, &frame_ref(3 * 112 * 112 * 4))
             .unwrap();
         assert_eq!(pad_out.len(), 2);
     }

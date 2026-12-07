@@ -1211,10 +1211,7 @@ mod tests {
         let manifest = ModelManifest::parse(path).unwrap();
         assert_eq!(manifest.manifest_version, 1);
         let ids: Vec<&str> = manifest.models.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            vec!["yunet_2023mar", "sface_2021dec", "minifasnet_pad"]
-        );
+        assert_eq!(ids, vec!["yunet_2023mar", "sface_2021dec", "flir_liveness"]);
         for entry in &manifest.models {
             assert!(
                 entry.variant(Quant::Fp32).is_some(),
@@ -1259,10 +1256,14 @@ mod tests {
             "SFace licence_sha256 must match the Apache-2.0 licence text hash"
         );
 
-        let pad = manifest.find("minifasnet_pad").unwrap();
+        // FLIR has no upstream licence file: the text Nam-tor ships with it
+        // (MIT plus the file's provenance) is what is accepted (#82).
+        let liveness = manifest.find("flir_liveness").unwrap();
+        let shipped = std::fs::read("packaging/licences/flir_liveness.LICENSE").unwrap();
         assert_eq!(
-            pad.licence_sha256, "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-            "MiniFASNet PAD licence_sha256 must match the Apache-2.0 licence text hash"
+            liveness.licence_sha256,
+            hex(&Sha256::digest(&shipped)),
+            "FLIR licence_sha256 must match packaging/licences/flir_liveness.LICENSE"
         );
 
         for entry in &manifest.models {
@@ -1597,7 +1598,7 @@ mod tests {
         let manifest = ModelManifest::parse(path).unwrap();
         let specs = resolve_required_specs(
             &manifest,
-            &["yunet_2023mar", "sface_2021dec", "minifasnet_pad"],
+            &["yunet_2023mar", "sface_2021dec", "flir_liveness"],
         )
         .unwrap();
         assert_eq!(specs.len(), 3);
@@ -1680,7 +1681,7 @@ mod tests {
                     }],
                 },
                 ModelEntry {
-                    id: "minifasnet_pad".into(),
+                    id: "flir_liveness".into(),
                     licence_url: "https://example.com/licence.txt".into(),
                     licence_sha256: LICENCE_SHA_HEX.into(),
                     redistribution_policy: RedistributionPolicy::Redistributable,
@@ -1708,7 +1709,7 @@ mod tests {
         };
         let specs = resolve_required_specs(
             manifest,
-            &["yunet_2023mar", "sface_2021dec", "minifasnet_pad"],
+            &["yunet_2023mar", "sface_2021dec", "flir_liveness"],
         )?;
         let mut paths = Vec::new();
         for spec in &specs {
@@ -1729,7 +1730,7 @@ mod tests {
         let s3 = sha256_bytes(w3);
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let manifest = manifest_with_three(&hex(&s1), &hex(&s2), &hex(&s3));
         let paths = validate_all_three(&root, &manifest).unwrap();
         assert_eq!(paths.len(), 3);
@@ -1750,7 +1751,7 @@ mod tests {
         let s3 = sha256_bytes(w3);
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let manifest = manifest_with_three(&hex(&s1_real), &hex(&s2), &hex(&s3));
         let err = validate_all_three(&root, &manifest).unwrap_err();
         assert!(err.to_string().contains("tampered"), "msg = {err}");
@@ -1768,7 +1769,7 @@ mod tests {
         let s3 = sha256_bytes(w3);
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let manifest = manifest_with_three(&hex(&s1), &hex(&s2_real), &hex(&s3));
         let err = validate_all_three(&root, &manifest).unwrap_err();
         assert!(err.to_string().contains("tampered"), "msg = {err}");
@@ -1786,7 +1787,7 @@ mod tests {
         let s3_real = sha256_bytes(b"pad weights original");
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let manifest = manifest_with_three(&hex(&s1), &hex(&s2), &hex(&s3_real));
         let err = validate_all_three(&root, &manifest).unwrap_err();
         assert!(err.to_string().contains("tampered"), "msg = {err}");
@@ -1803,7 +1804,7 @@ mod tests {
         let s3 = sha256_bytes(b"pad weights");
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        // minifasnet_pad NOT written
+        // flir_liveness NOT written
         let manifest = manifest_with_three(&hex(&s1), &hex(&s2), &hex(&s3));
         let err = validate_all_three(&root, &manifest).unwrap_err();
         assert!(
@@ -1823,7 +1824,7 @@ mod tests {
         let s3 = sha256_bytes(w3);
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let zero = "0".repeat(64);
         let manifest = manifest_with_three(&zero, &hex(&s2), &hex(&s3));
         let err = validate_all_three(&root, &manifest).unwrap_err();
@@ -1842,7 +1843,7 @@ mod tests {
         let s3 = sha256_bytes(w3);
         write_model_file(&root, "yunet_2023mar", Quant::Fp32, w1);
         write_model_file(&root, "sface_2021dec", Quant::Fp32, w2);
-        write_model_file(&root, "minifasnet_pad", Quant::Fp32, w3);
+        write_model_file(&root, "flir_liveness", Quant::Fp32, w3);
         let manifest = manifest_with_three(&hex(&s1), &hex(&s2), &hex(&s3));
 
         let fetcher = ModelFetcher::new(&root, Box::new(NoFetch));
@@ -1853,7 +1854,7 @@ mod tests {
         };
         let specs = resolve_required_specs(
             &manifest,
-            &["yunet_2023mar", "sface_2021dec", "minifasnet_pad"],
+            &["yunet_2023mar", "sface_2021dec", "flir_liveness"],
         )
         .unwrap();
 
@@ -1887,7 +1888,7 @@ mod tests {
         let manifest = ModelManifest::parse(&manifest_path).unwrap();
         let specs = resolve_required_specs(
             &manifest,
-            &["yunet_2023mar", "sface_2021dec", "minifasnet_pad"],
+            &["yunet_2023mar", "sface_2021dec", "flir_liveness"],
         )
         .unwrap();
         assert_eq!(specs.len(), 3);

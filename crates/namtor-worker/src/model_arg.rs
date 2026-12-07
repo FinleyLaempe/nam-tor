@@ -94,7 +94,7 @@ mod tests {
         for s in [
             spec("yunet_2023mar", Quant::Fp32, 0),
             spec("sface_2021dec", Quant::Int8, 0xab),
-            spec("minifasnet_pad", Quant::Fp32, 0xff),
+            spec("flir_liveness", Quant::Fp32, 0xff),
         ] {
             let encoded = encode(&s);
             assert_eq!(parse(&encoded).expect("round trip"), s, "from {encoded:?}");

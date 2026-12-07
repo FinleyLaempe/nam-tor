@@ -42,7 +42,8 @@ use namtor_proto::pam::Verdict;
 use namtor_recog::{normalize_score_scalar, RecognitionPipeline};
 use namtor_store::{StoreError, TemplateStore};
 use namtor_worker::learned_pad::{
-    evaluate, AnalyticResult, FinalVerdict, LearnedPadBackend, PadResult, VetoPolicy,
+    evaluate, face_crop, AnalyticResult, FinalVerdict, LearnedPadBackend, PadResult, VetoPolicy,
+    LEARNED_PAD_INPUT,
 };
 use namtor_worker::WorkerError;
 
@@ -702,9 +703,11 @@ impl VerifyEngine {
 
         if let Some(ref backend) = self.learned_pad {
             if !self.veto_policy.learned_disabled {
-                // The square around the face, not the whole frame (#77).
-                let (around, side) = square_around(&d, w, h, face_bbox, LEARNED_PAD_CROP_SCALE);
-                let learned = match backend.infer(&around, side, side) {
+                // The face in the lit frame, cut out as the model's own
+                // pipeline cuts it (#82).
+                let fb = &result.detection.box_;
+                let face = face_crop(&on.data, w, h, (fb.x, fb.y, fb.w, fb.h));
+                let learned = match backend.infer(&face, LEARNED_PAD_INPUT, LEARNED_PAD_INPUT) {
                     Ok(r) => r,
                     Err(_) => return VerifyOutcome::unavailable("learned pad failed"),
                 };
@@ -848,49 +851,6 @@ fn trace_attempt(target_uid: u32, detail: &VerifyDetail, went: &AttemptTrace, to
         elapsed_ms = took.as_millis() as u64,
         "verify attempt decided"
     );
-}
-
-/// How much around the face the learned liveness model is shown: a square
-/// this many times the longer side of the face box. 2.7 is the scale of the
-/// method the model derives from (Silent-Face's MiniFASNetV2 crop); it is a
-/// property of the model, not of a camera (#77).
-const LEARNED_PAD_CROP_SCALE: f32 = 2.7;
-
-/// The square of `d` (`w` by `h`) centred on the face box `face`, `scale`
-/// times the box's longer side, and that side. Whatever of it lies outside
-/// the frame is dark (0).
-fn square_around(
-    d: &[f32],
-    w: u32,
-    h: u32,
-    face: (u32, u32, u32, u32),
-    scale: f32,
-) -> (Vec<f32>, u32) {
-    let (x, y, fw, fh) = face;
-    // A face box lies inside the frame, so this is at most `scale` times the
-    // frame's longer side.
-    let side = (f64::from(fw.max(fh)) * f64::from(scale)).round().max(1.0) as u32;
-    let half = i64::from(side / 2);
-    let left = i64::from(x) + i64::from(fw / 2) - half;
-    let top = i64::from(y) + i64::from(fh / 2) - half;
-    let (w, h) = (i64::from(w), i64::from(h));
-    let mut out = vec![0.0f32; (side as usize) * (side as usize)];
-    for row in 0..i64::from(side) {
-        let fy = top + row;
-        if !(0..h).contains(&fy) {
-            continue;
-        }
-        for col in 0..i64::from(side) {
-            let fx = left + col;
-            if !(0..w).contains(&fx) {
-                continue;
-            }
-            if let Some(&v) = d.get((fy * w + fx) as usize) {
-                out[(row * i64::from(side) + col) as usize] = v;
-            }
-        }
-    }
-    (out, side)
 }
 
 fn illuminated_first<'a>(first: &'a Frame, second: &'a Frame) -> (&'a Frame, &'a Frame) {
@@ -1674,8 +1634,9 @@ mod tests {
     fn matcher_threshold_unchanged_by_pad_integration() {
         assert_eq!(DEFAULT_MATCH_THRESHOLD, 0.45);
         let p = VetoPolicy::default();
-        assert_eq!(p.live_min, 0.7);
-        assert_eq!(p.spoof_max, 0.3);
+        // FLIR's thresholds (#82).
+        assert_eq!(p.live_min, 0.9);
+        assert_eq!(p.spoof_max, 0.5);
         assert_ne!(p.live_min, DEFAULT_MATCH_THRESHOLD);
         assert_ne!(p.spoof_max, DEFAULT_MATCH_THRESHOLD);
     }
@@ -2074,20 +2035,19 @@ mod trace_tests {
         }
     }
 
-    /// Issue #77, owner's decision of 2026-12-05. The learned liveness model
-    /// was handed the whole frame, shrunk to its 80 by 80 input, in which a
-    /// face at arm's length is a small patch away from the middle; on the
-    /// reference camera it called the genuine owner a spoof in 134 of 152
-    /// pairs. The method it derives from judges a square around the face. It
-    /// is now shown a square 2.7 times the longer side of the face box,
-    /// centred on the box, with what lies outside the frame dark.
+    /// #82. The learned liveness model is FLIR. It judges the face in the
+    /// lit IR frame, cut out the way the pipeline it was trained for cuts it
+    /// ([`face_crop`]), not the strobe differential and not the whole frame.
     #[test]
-    fn the_learned_model_is_shown_a_square_around_the_face_not_the_whole_frame() {
+    fn the_learned_model_is_shown_the_lit_face_as_its_pipeline_cuts_it() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let (engine, _dir) = engine(Some(a_face()), probe());
         let mut engine = engine.with_learned_pad(Box::new(Shown(std::sync::Arc::clone(&seen))));
+        // Some ambient light in the unlit frame, so that the differential
+        // and the lit frame differ everywhere.
+        let ambient = vec![20u8; (W * H) as usize];
 
-        let (detail, _) = verify(&mut engine, pair(dark()));
+        let (detail, _) = verify(&mut engine, pair(ambient));
 
         assert_eq!(
             detail.outcome.verdict,
@@ -2098,17 +2058,13 @@ mod trace_tests {
         let seen = seen.lock().expect("record");
         assert_eq!(seen.len(), 1, "one pair, one look");
         let (image, w, h) = &seen[0];
-        // The face box is 80 by 80 at (40, 20): 2.7 times 80 is 216, and the
-        // square is centred on the box's middle, (80, 60).
-        assert_eq!((*w, *h), (216, 216));
-        assert_eq!(image.len(), 216 * 216);
-        let middle = image[108 * 216 + 108];
-        let nose = f32::from(lit()[60 * W as usize + 80]);
-        assert!((middle - nose).abs() < 1e-3, "middle {middle}, nose {nose}");
-        // Its corner lies at (-28, -48), outside the frame: dark.
-        assert_eq!(image[0], 0.0);
-        // Its right edge is at x = 188, past the frame's 160: dark there too.
-        assert_eq!(image[108 * 216 + 215], 0.0);
+        assert_eq!((*w, *h), (LEARNED_PAD_INPUT, LEARNED_PAD_INPUT));
+        let face = a_face().box_;
+        assert_eq!(
+            image,
+            &face_crop(&lit(), W, H, (face.x, face.y, face.w, face.h)),
+            "the lit frame's face crop"
+        );
     }
 
     /// Issue #74. The settings app and `namtor-cli enroll` save what they

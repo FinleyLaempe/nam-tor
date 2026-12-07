@@ -3,7 +3,7 @@
 //!
 //! Every other test in the workspace exercises the pipeline through mocks or
 //! synthetic embedders. Nothing loaded `yunet_2023mar.onnx`,
-//! `sface_2021dec.onnx` or `minifasnet_pad.onnx` and ran a tensor through
+//! `sface_2021dec.onnx` or `flir_liveness.onnx` and ran a tensor through
 //! them, so a model whose input shape, output arity or opset the runtime
 //! refused would have shipped: the failure would land on the first person to
 //! press "Scan my face", not in CI.
@@ -235,4 +235,30 @@ fn the_pipeline_runs_end_to_end_on_a_real_frame() {
         assert_eq!(r.embedding.vector.len(), 128);
         assert!(r.detection.box_.score > 0.5);
     }
+}
+
+/// The liveness model (FLIR, #82) takes the face crop the verify engine
+/// cuts from the lit frame and answers with a probability. A model the
+/// runtime refused, or one whose input is not 3 by 112 by 112, would refuse
+/// every face as "liveness unavailable" after release.
+#[test]
+#[ignore = "requires the ONNX models; run with NAMTOR_MODELS_DIR=<dir> -- --ignored"]
+fn the_liveness_model_judges_a_face_crop() {
+    use namtor_worker::learned_pad::{
+        face_crop, LearnedPadBackend, OnnxCpuLearnedPad, LEARNED_PAD_INPUT,
+    };
+    let dir = models_or_skip!();
+    let model = OnnxCpuLearnedPad::load(&dir.join("flir_liveness.onnx")).expect("FLIR must load");
+
+    let (w, h) = (640u32, 360u32);
+    let crop = face_crop(&face_like_frame(w, h), w, h, (260.0, 100.0, 120.0, 140.0));
+    let result = model
+        .infer(&crop, LEARNED_PAD_INPUT, LEARNED_PAD_INPUT)
+        .expect("FLIR must run on the face crop");
+
+    assert!(
+        (0.0..=1.0).contains(&result.live_probability),
+        "not a probability: {}",
+        result.live_probability
+    );
 }
