@@ -57,7 +57,12 @@ use crate::DaemonError;
 /// Default cosine-similarity match threshold. Spec §6.6 Tier 3: the threshold
 /// is per-user (z-norm) but we need a sane fallback when z-norm params are
 /// absent (first enrollment, no cohort).
-pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.45;
+///
+/// 0.90 is the owner's choice (2026-12-07), after #91 made the scores mean
+/// something: on the reference IR camera the owner scored 0.90 straight
+/// after enrolling and another person 0.07..0.35. It is strict on purpose;
+/// a genuine face in poorer light or at an angle falls back to the password.
+pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.90;
 
 /// Maximum frames to attempt before giving up (spec §3.4: 5 s hard timeout).
 pub const MAX_ATTEMPT_FRAMES: usize = 60;
@@ -1627,18 +1632,16 @@ mod tests {
         }
     }
 
-    /// Unchanged matcher threshold: the learned PAD integration does not
-    /// alter the face matching threshold. The threshold is still 0.45
-    /// (DEFAULT_MATCH_THRESHOLD) and is not affected by PAD configuration.
+    /// The matcher threshold and the liveness thresholds are separate
+    /// settings: the matcher's is the owner's 0.90, FLIR's are its own
+    /// (#82). That the matcher's equals FLIR's `live_min` is a coincidence of
+    /// values, not one setting.
     #[test]
-    fn matcher_threshold_unchanged_by_pad_integration() {
-        assert_eq!(DEFAULT_MATCH_THRESHOLD, 0.45);
+    fn matcher_threshold_is_independent_of_pad_thresholds() {
+        assert_eq!(DEFAULT_MATCH_THRESHOLD, 0.90);
         let p = VetoPolicy::default();
-        // FLIR's thresholds (#82).
         assert_eq!(p.live_min, 0.9);
         assert_eq!(p.spoof_max, 0.5);
-        assert_ne!(p.live_min, DEFAULT_MATCH_THRESHOLD);
-        assert_ne!(p.spoof_max, DEFAULT_MATCH_THRESHOLD);
     }
 
     /// learned_disabled bypass: when the veto policy disables the learned
@@ -2251,7 +2254,7 @@ mod trace_tests {
         assert_eq!(line.field("pair"), Some("1"));
         assert_eq!(line.field("verdict"), Some("Match"));
         assert_eq!(line.field("similarity"), Some("1.000"));
-        assert_eq!(line.field("threshold"), Some("0.450"));
+        assert_eq!(line.field("threshold"), Some("0.900"));
         assert_eq!(
             line.field("face_share"),
             Some("0.333"),
@@ -2294,7 +2297,7 @@ mod trace_tests {
         assert_eq!(line.field("target_uid"), Some("4242"));
         assert_eq!(line.field("verdict"), Some("Match"));
         assert_eq!(line.field("similarity"), Some("1.000"));
-        assert_eq!(line.field("threshold"), Some("0.450"));
+        assert_eq!(line.field("threshold"), Some("0.900"));
         assert_eq!(line.field("frames"), Some("2"));
         assert_eq!(line.field("pairs"), Some("1"));
         assert_eq!(line.field("capture_errors"), Some("0"));
@@ -2358,7 +2361,7 @@ mod trace_tests {
         let pairs = lines(&events, "verify pair decided");
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].field("similarity"), Some("0.000"));
-        assert_eq!(pairs[0].field("threshold"), Some("0.450"));
+        assert_eq!(pairs[0].field("threshold"), Some("0.900"));
         assert!(pairs[0].fields.contains("reason=below threshold"));
         assert_eq!(pairs[0].field("radial_gate"), Some("pass"));
     }

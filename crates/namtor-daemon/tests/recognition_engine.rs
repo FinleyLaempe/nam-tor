@@ -173,7 +173,7 @@ fn nothing_enrolled_is_reported_as_no_profile() {
     assert_eq!(told.liveness, TestLiveness::NotChecked);
     assert_eq!(told.similarity_percent, 0);
     assert_eq!(
-        told.accept_from_percent, 45,
+        told.accept_from_percent, 90,
         "the engine's own threshold, as a percentage"
     );
 }
