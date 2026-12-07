@@ -58,7 +58,7 @@
 %global debug_package %{nil}
 
 Name:           namtor
-Version:        0.5.1
+Version:        0.5.2
 Release:        1%{?dist}
 Summary:        IR face authentication for Linux — daemon, PAM module, CLI
 
@@ -396,6 +396,11 @@ fi
 /usr/bin/gtk-update-icon-cache -q %{_datadir}/icons/hicolor 2>/dev/null || :
 
 %changelog
+* Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.2-1
+- Security: face recognition told nobody apart. SFace was fed pixels
+  scaled to [-1, 1] instead of 0-255, so every face matched every profile
+  (#91). Fixed. Profiles made before this match nobody: scan again.
+
 * Mon Dec 07 2026 Nam-tor Project <namtor@example.invalid> - 0.5.1-1
 - Choosing where face authentication is used (sudo, login, ...) works: the
   settings app runs the PAM editor as root through pkexec, behind an

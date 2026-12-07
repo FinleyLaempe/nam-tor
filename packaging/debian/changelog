@@ -1,3 +1,13 @@
+namtor (0.5.2-1) unstable; urgency=high
+
+  * Security: face recognition told nobody apart. SFace was fed pixels
+    scaled to [-1, 1] instead of 0-255, so every face matched every
+    profile and anybody passed the match step (#91). Fixed.
+  * Profiles made before this release match nobody, the owner included:
+    delete them and scan your face again.
+
+ -- Nam-tor Project <namtor@example.invalid>  Mon, 07 Dec 2026 15:00:00 +0100
+
 namtor (0.5.1-1) unstable; urgency=medium
 
   * Choosing where face authentication is used (sudo, login, ...) works: the
