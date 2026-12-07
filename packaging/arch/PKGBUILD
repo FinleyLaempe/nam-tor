@@ -114,7 +114,7 @@ noextract=()
 # source tarball hash is pinned at release time by the release workflow.
 sha256sums=(
     '121d51354fe052c922ebb2aaa361e3367f555f09e40b4ee16964e1db1fd1157e'
-    '7bc800dea9d4b1eb5ce5dabc8c5197aeac81482ac80e3fcd27f0f71879a803be'
+    'f6adbfb926e5f9898cb7059c3f33124ad8e0d3e9eb85473fa55a4fe078b1aa79'
 )
 
 # ---------------------------------------------------------------------------

@@ -190,7 +190,7 @@ jobs:
       # --- Create source tarball + model archive (needed by all distro builds) ---
       - name: Create source tarball, fetch model archive
         env:
-          NAMTOR_MODELS_SHA256: d5920792513eaa6f4728826dd9e3fe32586c18b48d8fe4ed76a03ae8ffc71416
+          NAMTOR_MODELS_SHA256: f6adbfb926e5f9898cb7059c3f33124ad8e0d3e9eb85473fa55a4fe078b1aa79
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
             cd "$GITHUB_WORKSPACE"
